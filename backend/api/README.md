@@ -41,3 +41,13 @@ No network or AWS credentials needed: DynamoDB and S3 are in-memory fakes
 (`tests/conftest.py`), Step Functions uses a real boto3 client under
 `botocore.stub.Stubber` so `StartExecution` parameters are validated against the
 service model.
+
+## Security notes / accepted demo risks
+
+This is a demo deployment. The following are known and accepted; revisit before production.
+
+* **No per-user quotas or caps** on match or task creation beyond the API Gateway stage throttling (burst 20 / rate 10 per second, stricter on `POST /api/auth/redeem`). Add quotas before production.
+* **CORS is `*`.** Authentication is header-based (`Authorization` bearer), with no cookies, so cross-origin requests carry no ambient credentials.
+* **Authorizer cache is 300 s**, so revoking a session can take up to 5 minutes to take effect.
+* **`GET /api/tasks` is unpaginated** (full table scan returned in one response).
+* **`check_command` is stored as free text** and is executed inside the harness container. Credentials are scrubbed from the tool environment, but the task role still exists in the container. See the harness README for details.

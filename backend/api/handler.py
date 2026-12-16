@@ -15,7 +15,7 @@ import zipfile
 from collections import deque
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from common import ddb, ids, models
 from common.jsonlog import log
@@ -169,6 +169,15 @@ def get_task(event, params):
     return ok(task)
 
 
+def _principal(event):
+    """Authorizer-context ``sub`` (HTTP API simple-response authorizer), else ``"user"``."""
+    try:
+        sub = event["requestContext"]["authorizer"]["lambda"]["sub"]
+    except (KeyError, TypeError):
+        return "user"
+    return sub if isinstance(sub, str) and sub else "user"
+
+
 def _validate_limits(raw):
     limits = dict(models.DEFAULT_LIMITS)
     if raw is None:
@@ -251,6 +260,7 @@ def create_task(event, params):
     limits = _validate_limits(body.get("limits"))
     files = _validate_workspace_files(body.get("workspace_files"))
 
+    created_by = _principal(event)
     task_id = ids.new_task_id()
     task = {
         "task_id": task_id,
@@ -263,7 +273,7 @@ def create_task(event, params):
         "rubric": rubric,
         "limits": limits,
         "created_at": ids.now_iso(),
-        "created_by": "user",
+        "created_by": created_by,
     }
     if files:
         key = "tasks/%s/workspace.zip" % task_id
@@ -275,9 +285,21 @@ def create_task(event, params):
         )
         task["workspace_s3_key"] = key
 
-    ddb.put_item(TASKS_TABLE, task, condition_expression="attribute_not_exists(task_id)")
-    log("task_created", task_id=task_id, workspace_files=len(files))
+    try:
+        ddb.put_item(TASKS_TABLE, task, condition_expression="attribute_not_exists(task_id)")
+    except Exception:
+        if "workspace_s3_key" in task:
+            _delete_orphan_workspace(task["workspace_s3_key"])
+        raise
+    log("task_created", task_id=task_id, created_by=created_by, workspace_files=len(files))
     return ok(task, 201)
+
+
+def _delete_orphan_workspace(key):
+    try:
+        get_s3().delete_object(Bucket=ARTIFACTS_BUCKET, Key=key)
+    except (ClientError, BotoCoreError) as exc:  # best effort; the put_item error is re-raised
+        log("orphan_workspace_delete_error", key=key, error=str(exc))
 
 
 def _model_key_field(body, field):
@@ -316,6 +338,7 @@ def create_match(event, params):
     if not task:
         raise ApiError(400, "task_id does not exist: %s" % task_id)
 
+    created_by = _principal(event)
     match_id = ids.new_match_id()
     match = {
         "match_id": match_id,
@@ -329,6 +352,7 @@ def create_match(event, params):
         "status": "queued",
         "execution_arn": None,
         "error": None,
+        "created_by": created_by,
     }
     ddb.put_item(MATCHES_TABLE, match, condition_expression="attribute_not_exists(match_id)")
 
@@ -338,20 +362,23 @@ def create_match(event, params):
             name=match_id,
             input=json.dumps({"match_id": match_id}),
         )
-    except ClientError as exc:
+    except (ClientError, BotoCoreError) as exc:
         log("start_execution_failed", match_id=match_id, error=str(exc))
         _mark_failed(match_id, "failed to start execution")
         raise ApiError(500, "failed to start match execution")
 
     execution_arn = resp["executionArn"]
-    ddb.update_item(
-        MATCHES_TABLE,
-        {"match_id": match_id},
-        "SET execution_arn = :a",
-        values={":a": execution_arn},
-    )
+    try:
+        ddb.update_item(
+            MATCHES_TABLE,
+            {"match_id": match_id},
+            "SET execution_arn = :a",
+            values={":a": execution_arn},
+        )
+    except (ClientError, BotoCoreError) as exc:  # best effort; the execution is already running
+        log("execution_arn_store_error", match_id=match_id, error=str(exc))
     match["execution_arn"] = execution_arn
-    log("match_created", match_id=match_id, task_id=task_id, red=red, blue=blue)
+    log("match_created", match_id=match_id, task_id=task_id, created_by=created_by, red=red, blue=blue)
     return ok(match, 201)
 
 
@@ -364,7 +391,7 @@ def _mark_failed(match_id, message):
             names={"#s": "status", "#e": "error"},
             values={":s": "failed", ":e": message},
         )
-    except ClientError as exc:  # best effort; the original error is what matters
+    except (ClientError, BotoCoreError) as exc:  # best effort; the original error is what matters
         log("mark_failed_error", match_id=match_id, error=str(exc))
 
 
@@ -408,6 +435,9 @@ def _read_progress(match_id, side):
     except ClientError as exc:
         if not _is_missing_key(exc):
             log("progress_read_error", match_id=match_id, side=side, error=str(exc))
+        return None
+    except BotoCoreError as exc:
+        log("progress_read_error", match_id=match_id, side=side, error=str(exc))
         return None
     except (ValueError, UnicodeDecodeError):
         log("progress_parse_error", match_id=match_id, side=side)

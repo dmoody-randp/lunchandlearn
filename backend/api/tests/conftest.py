@@ -41,6 +41,7 @@ class FakeDynamo:
         self.tables = {name: {} for name in PKS}
         self.scan_page_size = None
         self.calls = []
+        self.fail = {}  # operation name -> exception raised by every call of it
 
     def _pk(self, table, item_or_key):
         return item_or_key[PKS[table]]["S"]
@@ -53,13 +54,19 @@ class FakeDynamo:
         item = self.tables[table].get(pk)
         return ddb.deserialize_item(item) if item else None
 
+    def _maybe_fail(self, op):
+        if op in self.fail:
+            raise self.fail[op]
+
     def get_item(self, TableName, Key):
         self.calls.append(("get_item", TableName))
+        self._maybe_fail("get_item")
         item = self.tables[TableName].get(self._pk(TableName, Key))
         return {"Item": item} if item else {}
 
     def put_item(self, TableName, Item, ConditionExpression=None):
         self.calls.append(("put_item", TableName))
+        self._maybe_fail("put_item")
         pk = self._pk(TableName, Item)
         if ConditionExpression and pk in self.tables[TableName]:
             raise _client_error("ConditionalCheckFailedException", "PutItem")
@@ -69,6 +76,7 @@ class FakeDynamo:
     def update_item(self, TableName, Key, UpdateExpression, ExpressionAttributeNames=None,
                     ExpressionAttributeValues=None):
         self.calls.append(("update_item", TableName))
+        self._maybe_fail("update_item")
         item = self.tables[TableName][self._pk(TableName, Key)]
         assert UpdateExpression.startswith("SET ")
         for assignment in UpdateExpression[4:].split(","):
@@ -103,10 +111,26 @@ class FakeS3:
     def __init__(self):
         self.objects = {}
         self.fail_with = None
+        self.get_calls = []
+        self.put_calls = []
+        self.delete_calls = []
+        self.put_error = None
+        self.delete_error = None
 
     def put_object(self, Bucket, Key, Body, **kwargs):
         assert Bucket == BUCKET
+        self.put_calls.append(Key)
+        if self.put_error:
+            raise self.put_error
         self.objects[Key] = Body
+        return {}
+
+    def delete_object(self, Bucket, Key):
+        assert Bucket == BUCKET
+        self.delete_calls.append(Key)
+        if self.delete_error:
+            raise self.delete_error
+        self.objects.pop(Key, None)
         return {}
 
     def put_text(self, key, text):
@@ -114,6 +138,7 @@ class FakeS3:
 
     def get_object(self, Bucket, Key):
         assert Bucket == BUCKET
+        self.get_calls.append(Key)
         if self.fail_with:
             raise _client_error(self.fail_with, "GetObject")
         if Key not in self.objects:
@@ -148,13 +173,15 @@ def sfn(monkeypatch):
     stubber.deactivate()
 
 
-def make_event(method, path, body=None, raw_body=None):
+def make_event(method, path, body=None, raw_body=None, authorizer=None):
     event = {
         "version": "2.0",
         "rawPath": path,
         "requestContext": {"http": {"method": method, "path": path}},
         "headers": {"authorization": "Bearer x"},
     }
+    if authorizer is not None:
+        event["requestContext"]["authorizer"] = authorizer
     if raw_body is not None:
         event["body"] = raw_body
     elif body is not None:
@@ -164,8 +191,8 @@ def make_event(method, path, body=None, raw_body=None):
 
 @pytest.fixture
 def call():
-    def _call(method, path, body=None, raw_body=None):
-        resp = handler.lambda_handler(make_event(method, path, body, raw_body), None)
+    def _call(method, path, body=None, raw_body=None, authorizer=None):
+        resp = handler.lambda_handler(make_event(method, path, body, raw_body, authorizer), None)
         payload = json.loads(resp["body"]) if resp["body"] else None
         return resp["statusCode"], payload
 

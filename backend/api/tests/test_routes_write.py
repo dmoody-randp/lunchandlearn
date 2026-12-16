@@ -1,13 +1,16 @@
+import base64
 import io
 import json
 import zipfile
+from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from botocore.stub import ANY
 
 import handler
 from common import ids
-from conftest import SM_ARN, sample_task
+from conftest import SM_ARN, make_event, sample_task
 
 TASKS = "llm-arena-tasks"
 MATCHES = "llm-arena-matches"
@@ -117,9 +120,6 @@ def test_create_task_bad_bodies(dynamo, s3, call, raw):
 
 
 def test_create_task_accepts_base64_body(dynamo, s3):
-    import base64
-    from conftest import make_event
-
     event = make_event("POST", "/api/tasks")
     event["body"] = base64.b64encode(json.dumps(valid_task_body()).encode()).decode()
     event["isBase64Encoded"] = True
@@ -233,7 +233,7 @@ def test_create_match_start_execution_failure_marks_match_failed(dynamo, sfn, fi
     assert stored["status"] == "failed" and stored["error"] == "failed to start execution"
 
 
-def test_create_match_uses_unique_execution_name(dynamo, sfn, call):
+def test_create_match_uses_unique_execution_name(dynamo, sfn, monkeypatch, call):
     dynamo.seed(TASKS, sample_task())
     for _ in range(2):
         sfn.add_response(
@@ -242,10 +242,294 @@ def test_create_match_uses_unique_execution_name(dynamo, sfn, call):
              "startDate": "2026-12-16T11:00:00Z"},
             expected_params={"stateMachineArn": SM_ARN, "name": ANY, "input": ANY},
         )
+    real = handler._sfn
+    names = []
+
+    def recording_start(**kwargs):
+        names.append(kwargs["name"])
+        return real.start_execution(**kwargs)
+
+    monkeypatch.setattr(handler, "_sfn", SimpleNamespace(start_execution=recording_start))
     ids_seen = set()
     for _ in range(2):
         status, match = call("POST", "/api/matches",
                              {"task_id": "t-1a2b3c4d", "red": "ergo", "blue": "nova-pro"})
         assert status == 201
+        assert names[-1] == match["match_id"]
         ids_seen.add(match["match_id"])
     assert len(ids_seen) == 2
+    assert len(names) == 2 and set(names) == ids_seen
+
+
+# ------------------------------------------------- hardening: create_match failures
+
+ARN = "arn:aws:states:us-east-1:123456789012:execution:llm-arena-match:" + "m-0123456789ab"
+MATCH_BODY = {"task_id": "t-1a2b3c4d", "red": "ergo", "blue": "opus-5-5"}
+
+
+class BrokenSfn:
+    """Stub Step Functions client whose StartExecution raises a BotoCoreError."""
+
+    def start_execution(self, **kwargs):
+        raise EndpointConnectionError(endpoint_url="https://states.invalid")
+
+
+def test_create_match_botocore_error_on_start_marks_match_failed(
+    dynamo, monkeypatch, fixed_match_id, call
+):
+    dynamo.seed(TASKS, sample_task())
+    monkeypatch.setattr(handler, "_sfn", BrokenSfn())
+    status, body = call("POST", "/api/matches", MATCH_BODY)
+    assert status == 500 and body == {"error": "failed to start match execution"}
+    stored = dynamo.plain(MATCHES, fixed_match_id)
+    assert stored["status"] == "failed" and stored["error"] == "failed to start execution"
+
+
+def test_create_match_mark_failed_error_still_returns_original_500(
+    dynamo, monkeypatch, fixed_match_id, call
+):
+    dynamo.seed(TASKS, sample_task())
+    monkeypatch.setattr(handler, "_sfn", BrokenSfn())
+    dynamo.fail["update_item"] = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+    status, body = call("POST", "/api/matches", MATCH_BODY)
+    assert status == 500 and body == {"error": "failed to start match execution"}
+    assert ("update_item", MATCHES) in dynamo.calls  # _mark_failed was attempted
+    assert dynamo.plain(MATCHES, fixed_match_id)["status"] == "queued"  # and failed silently
+
+
+def test_create_match_mark_failed_clienterror_still_returns_original_500(
+    dynamo, sfn, fixed_match_id, call
+):
+    dynamo.seed(TASKS, sample_task())
+    sfn.add_client_error("start_execution", service_error_code="StateMachineDoesNotExist",
+                         service_message="no such machine", http_status_code=400)
+    dynamo.fail["update_item"] = ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow"}}, "UpdateItem"
+    )
+    status, body = call("POST", "/api/matches", MATCH_BODY)
+    assert status == 500 and body == {"error": "failed to start match execution"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        EndpointConnectionError(endpoint_url="https://dynamodb.invalid"),
+        ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "UpdateItem"),
+    ],
+)
+def test_create_match_execution_arn_update_failure_is_best_effort(
+    dynamo, sfn, fixed_match_id, call, error
+):
+    dynamo.seed(TASKS, sample_task())
+    start_ok(sfn, fixed_match_id)
+    dynamo.fail["update_item"] = error
+    status, match = call("POST", "/api/matches", MATCH_BODY)
+    assert status == 201
+    assert match["execution_arn"] == ARN and match["status"] == "queued"
+    assert dynamo.plain(MATCHES, fixed_match_id)["execution_arn"] is None  # row not updated
+    sfn.assert_no_pending_responses()
+
+
+# ------------------------------------------------------------- created_by principal
+
+
+def test_create_task_and_match_store_authorizer_sub_as_created_by(
+    dynamo, s3, sfn, fixed_match_id, call
+):
+    auth = {"lambda": {"sub": "alice@example.com"}}
+    status, task = call("POST", "/api/tasks", valid_task_body(), authorizer=auth)
+    assert status == 201 and task["created_by"] == "alice@example.com"
+    assert dynamo.plain(TASKS, task["task_id"])["created_by"] == "alice@example.com"
+
+    start_ok(sfn, fixed_match_id)
+    body = dict(MATCH_BODY, task_id=task["task_id"])
+    status, match = call("POST", "/api/matches", body, authorizer=auth)
+    assert status == 201 and match["created_by"] == "alice@example.com"
+    assert dynamo.plain(MATCHES, fixed_match_id)["created_by"] == "alice@example.com"
+
+
+@pytest.mark.parametrize(
+    "authorizer",
+    [None, {}, {"lambda": None}, {"lambda": {}}, {"lambda": {"sub": ""}}, {"lambda": {"sub": 7}},
+     {"lambda": "alice"}, "alice"],
+)
+def test_created_by_falls_back_to_user_for_missing_or_odd_authorizer(
+    dynamo, s3, sfn, fixed_match_id, call, authorizer
+):
+    status, task = call("POST", "/api/tasks", valid_task_body(), authorizer=authorizer)
+    assert status == 201 and task["created_by"] == "user"
+    start_ok(sfn, fixed_match_id)
+    status, match = call("POST", "/api/matches", dict(MATCH_BODY, task_id=task["task_id"]),
+                         authorizer=authorizer)
+    assert status == 201 and match["created_by"] == "user"
+
+
+def test_principal_tolerates_non_dict_request_context():
+    assert handler._principal({}) == "user"
+    assert handler._principal({"requestContext": None}) == "user"
+
+
+# ------------------------------------------------- hardening: create_task validation
+
+
+def test_create_task_duplicate_workspace_path_after_normalisation(dynamo, s3, call):
+    files = {"src/a.py": "x", "src\\a.py": "y"}
+    status, body = call("POST", "/api/tasks", valid_task_body(workspace_files=files))
+    assert status == 400 and "duplicate" in body["error"]
+    assert s3.put_calls == [] and s3.objects == {}
+    assert not [c for c in dynamo.calls if c[0] == "put_item"]
+    assert dynamo.tables[TASKS] == {}
+
+
+def test_create_task_workspace_limit_counts_bytes_not_characters(dynamo, s3, call):
+    content = "\u20ac" * 70000  # 70,000 chars (< 200 KB) but 210,000 bytes (> 200 KB)
+    assert len(content) < handler.MAX_WORKSPACE_BYTES < len(content.encode("utf-8"))
+    status, body = call("POST", "/api/tasks", valid_task_body(workspace_files={"a.txt": content}))
+    assert status == 400 and "200 KB" in body["error"]
+    assert s3.put_calls == [] and dynamo.tables[TASKS] == {}
+
+
+@pytest.mark.parametrize("field", sorted(handler.LIMIT_BOUNDS))
+def test_create_task_limit_boundaries(dynamo, s3, call, field):
+    low, high = handler.LIMIT_BOUNDS[field]
+    for value in (low, high):
+        status, task = call("POST", "/api/tasks", valid_task_body(limits={field: value}))
+        assert status == 201 and task["limits"][field] == value
+    for value in (low - 1, high + 1):
+        status, body = call("POST", "/api/tasks", valid_task_body(limits={field: value}))
+        assert status == 400 and "limits.%s" % field in body["error"]
+    assert len(dynamo.tables[TASKS]) == 2
+
+
+@pytest.mark.parametrize(
+    "field, max_len",
+    [
+        ("prompt", handler.MAX_PROMPT_LEN),
+        ("rubric", handler.MAX_RUBRIC_LEN),
+        ("check_command", handler.MAX_CHECK_COMMAND_LEN),
+    ],
+)
+def test_create_task_field_length_boundaries(dynamo, s3, call, field, max_len):
+    status, task = call("POST", "/api/tasks", valid_task_body(**{field: "x" * max_len}))
+    assert status == 201 and task[field] == "x" * max_len
+    status, body = call("POST", "/api/tasks", valid_task_body(**{field: "x" * (max_len + 1)}))
+    assert status == 400 and field in body["error"] and str(max_len) in body["error"]
+    assert len(dynamo.tables[TASKS]) == 1
+
+
+@pytest.mark.parametrize("field", ["rubric", "check_command"])
+def test_create_task_whitespace_only_optional_text_stored_as_none(dynamo, s3, call, field):
+    status, task = call("POST", "/api/tasks", valid_task_body(**{field: "  \n\t "}))
+    assert status == 201 and task[field] is None
+    assert dynamo.plain(TASKS, task["task_id"])[field] is None
+
+
+def test_create_task_agentic_hard_with_empty_workspace_and_null_limits(dynamo, s3, call):
+    body = valid_task_body(type="agentic", difficulty="hard", workspace_files={}, limits=None)
+    status, task = call("POST", "/api/tasks", body)
+    assert status == 201
+    assert task["type"] == "agentic" and task["difficulty"] == "hard"
+    assert task["limits"] == {"max_turns": 40, "timeout_s": 900, "max_tokens": 200000}
+    assert "workspace_s3_key" not in task
+    assert s3.put_calls == []
+
+
+def test_create_task_workspace_null_creates_no_zip(dynamo, s3, call):
+    status, task = call("POST", "/api/tasks", valid_task_body(workspace_files=None))
+    assert status == 201 and "workspace_s3_key" not in task and s3.put_calls == []
+
+
+# ------------------------------------------------- hardening: create_task failures
+
+
+def test_create_task_put_object_failure_is_500_with_no_task_row(dynamo, s3, call):
+    s3.put_error = ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "PutObject")
+    status, body = call("POST", "/api/tasks", valid_task_body(workspace_files={"a.py": "x"}))
+    assert status == 500 and body == {"error": "internal server error"}
+    assert dynamo.tables[TASKS] == {}
+    assert not [c for c in dynamo.calls if c[0] == "put_item"]
+    assert s3.delete_calls == []  # nothing was uploaded, so nothing to clean up
+
+
+def test_create_task_put_item_failure_deletes_orphaned_zip(dynamo, s3, call):
+    dynamo.fail["put_item"] = ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow"}}, "PutItem"
+    )
+    status, body = call("POST", "/api/tasks", valid_task_body(workspace_files={"a.py": "x"}))
+    assert status == 500 and body == {"error": "internal server error"}
+    assert len(s3.put_calls) == 1 and s3.delete_calls == s3.put_calls
+    assert s3.objects == {}
+    assert dynamo.tables[TASKS] == {}
+
+
+def test_create_task_put_item_failure_without_workspace_deletes_nothing(dynamo, s3, call):
+    dynamo.fail["put_item"] = EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+    status, _ = call("POST", "/api/tasks", valid_task_body())
+    assert status == 500
+    assert s3.put_calls == [] and s3.delete_calls == []
+
+
+@pytest.mark.parametrize(
+    "delete_error",
+    [
+        ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "DeleteObject"),
+        EndpointConnectionError(endpoint_url="https://s3.invalid"),
+    ],
+)
+def test_create_task_orphan_delete_failure_is_best_effort(dynamo, s3, call, delete_error):
+    dynamo.fail["put_item"] = ClientError(
+        {"Error": {"Code": "InternalServerError", "Message": "boom"}}, "PutItem"
+    )
+    s3.delete_error = delete_error
+    status, body = call("POST", "/api/tasks", valid_task_body(workspace_files={"a.py": "x"}))
+    assert status == 500 and body == {"error": "internal server error"}  # original error, not delete's
+    assert len(s3.delete_calls) == 1
+
+
+def test_create_task_id_collision_is_500_and_existing_row_untouched(dynamo, s3, monkeypatch, call):
+    existing = sample_task("t-deadbeef", name="Existing")
+    dynamo.seed(TASKS, existing)
+    monkeypatch.setattr(ids, "new_task_id", lambda: "t-deadbeef")
+    status, body = call("POST", "/api/tasks", valid_task_body())
+    assert status == 500 and body == {"error": "internal server error"}
+    assert dynamo.plain(TASKS, "t-deadbeef") == existing  # conditional put refused to overwrite
+    assert s3.put_calls == []
+
+
+def test_create_match_id_collision_is_500_and_never_starts_execution(dynamo, sfn, monkeypatch, call):
+    existing = {"match_id": "m-0123456789ab", "gsi_pk": "MATCH", "status": "complete",
+                "created_at": "2026-12-16T11:00:00.000Z"}
+    dynamo.seed(MATCHES, existing)
+    dynamo.seed(TASKS, sample_task())
+    monkeypatch.setattr(ids, "new_match_id", lambda: "m-0123456789ab")
+    status, body = call("POST", "/api/matches", MATCH_BODY)
+    assert status == 500 and body == {"error": "internal server error"}
+    assert dynamo.plain(MATCHES, "m-0123456789ab") == existing
+    sfn.assert_no_pending_responses()
+
+
+# ------------------------------------------------------------- parse_json_body
+
+
+def _b64_event(raw_bytes):
+    event = make_event("POST", "/api/tasks")
+    event["body"] = base64.b64encode(raw_bytes).decode()
+    event["isBase64Encoded"] = True
+    return event
+
+
+def test_parse_json_body_rejects_invalid_base64(dynamo, s3):
+    event = make_event("POST", "/api/tasks")
+    event["body"] = "!!!not-base64!!"
+    event["isBase64Encoded"] = True
+    resp = handler.lambda_handler(event, None)
+    assert resp["statusCode"] == 400 and "base64" in json.loads(resp["body"])["error"]
+    with pytest.raises(handler.ApiError) as excinfo:
+        handler.parse_json_body(event)
+    assert excinfo.value.status == 400
+
+
+def test_parse_json_body_rejects_invalid_utf8(dynamo, s3):
+    resp = handler.lambda_handler(_b64_event(b'{"name": "\xff\xfe"}'), None)
+    assert resp["statusCode"] == 400 and "utf-8" in json.loads(resp["body"])["error"]
+    assert dynamo.tables[TASKS] == {}

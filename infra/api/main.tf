@@ -125,6 +125,12 @@ data "aws_iam_policy_document" "api" {
     sid       = "ListArtifactsForNotFound"
     actions   = ["s3:ListBucket"]
     resources = ["arn:${local.partition}:s3:::${local.artifacts_bucket}"]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["matches/*", "tasks/*"]
+    }
   }
 
   statement {
@@ -175,6 +181,20 @@ resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.api.id
   name        = "$default"
   auto_deploy = true
+
+  # Stage-wide throttle (requests/second steady rate, burst capacity). This is the only
+  # abuse limit on the API; there are no per-user quotas (see README "Security notes").
+  default_route_settings {
+    throttling_burst_limit = 20
+    throttling_rate_limit  = 10
+  }
+
+  # Stricter limit for the unauthenticated magic-link redemption route.
+  route_settings {
+    route_key              = aws_apigatewayv2_route.auth_redeem.route_key
+    throttling_burst_limit = 5
+    throttling_rate_limit  = 2
+  }
 }
 
 resource "aws_apigatewayv2_integration" "api" {

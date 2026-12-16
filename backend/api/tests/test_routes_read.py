@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from conftest import BUCKET, sample_match, sample_task
 
 TASKS = "llm-arena-tasks"
@@ -110,6 +112,7 @@ def test_get_match_complete_has_no_progress_and_no_s3_reads(dynamo, s3, call):
     assert status == 200
     assert "progress" not in body
     assert body["elo_delta"] == {"red": 12.3, "blue": -12.3}
+    assert s3.get_calls == []  # a finished match never touches S3
 
 
 def test_get_match_running_merges_progress_json(dynamo, s3, call):
@@ -177,3 +180,99 @@ def test_unexpected_error_is_500_without_leaking_details(dynamo, monkeypatch, ca
     status, body = call("GET", "/api/tasks")
     assert status == 500 and body == {"error": "internal server error"}
     assert BUCKET  # keep conftest import used
+
+
+# ------------------------------------------------- hardening: progress / transcript
+
+
+def _client_error(code):
+    from botocore.exceptions import ClientError
+
+    return ClientError({"Error": {"Code": code, "Message": code}}, "GetObject")
+
+
+def test_get_match_running_tolerates_botocore_error_on_progress(dynamo, monkeypatch, call):
+    import handler
+    from botocore.exceptions import EndpointConnectionError
+
+    class BrokenS3:
+        def get_object(self, **kwargs):
+            raise EndpointConnectionError(endpoint_url="https://s3.invalid")
+
+    monkeypatch.setattr(handler, "_s3", BrokenS3())
+    dynamo.seed(MATCHES, sample_match(status="running"))
+    status, body = call("GET", "/api/matches/m-aaaaaaaaaaaa")
+    assert status == 200 and body["progress"] == {"red": None, "blue": None}
+
+
+def test_get_match_running_reads_progress_for_both_sides(dynamo, s3, call):
+    dynamo.seed(MATCHES, sample_match(status="running"))
+    call("GET", "/api/matches/m-aaaaaaaaaaaa")
+    assert s3.get_calls == [
+        "matches/m-aaaaaaaaaaaa/red/progress.json",
+        "matches/m-aaaaaaaaaaaa/blue/progress.json",
+    ]
+
+
+def test_transcript_non_missing_s3_error_is_500(dynamo, s3, call):
+    dynamo.seed(MATCHES, sample_match())
+    s3.fail_with = "AccessDenied"
+    status, body = call("GET", "/api/matches/m-aaaaaaaaaaaa/transcript/red")
+    assert status == 500 and body == {"error": "internal server error"}
+
+
+def test_transcript_botocore_error_is_500(dynamo, monkeypatch, call):
+    import handler
+    from botocore.exceptions import EndpointConnectionError
+
+    class BrokenS3:
+        def get_object(self, **kwargs):
+            raise EndpointConnectionError(endpoint_url="https://s3.invalid")
+
+    monkeypatch.setattr(handler, "_s3", BrokenS3())
+    dynamo.seed(MATCHES, sample_match())
+    status, body = call("GET", "/api/matches/m-aaaaaaaaaaaa/transcript/red")
+    assert status == 500 and body == {"error": "internal server error"}
+
+
+@pytest.mark.parametrize("code", ["NoSuchKey", "404", "NotFound"])
+def test_transcript_missing_key_codes_return_empty_list(dynamo, s3, call, code):
+    dynamo.seed(MATCHES, sample_match())
+    s3.fail_with = code
+    assert call("GET", "/api/matches/m-aaaaaaaaaaaa/transcript/red") == (200, [])
+
+
+@pytest.mark.parametrize("count, expected_first", [(499, 0), (500, 0), (501, 1)])
+def test_transcript_line_count_boundary(dynamo, s3, call, count, expected_first):
+    dynamo.seed(MATCHES, sample_match())
+    lines = [json.dumps({"type": "model", "n": i}) for i in range(count)]
+    s3.put_text("matches/m-aaaaaaaaaaaa/red/transcript.jsonl", "\n".join(lines) + "\n")
+    status, body = call("GET", "/api/matches/m-aaaaaaaaaaaa/transcript/red")
+    assert status == 200
+    assert len(body) == min(count, 500)
+    assert body[0]["n"] == expected_first and body[-1]["n"] == count - 1
+
+
+# ------------------------------------------------- hardening: dispatch
+
+
+def test_dispatch_trailing_slash_is_tolerated(dynamo, call):
+    assert call("GET", "/api/health/") == (200, {"ok": True})
+    assert call("GET", "/api/tasks/")[0] == 200
+
+
+def test_dispatch_v1_httpmethod_and_path_fallback(dynamo):
+    import handler
+
+    event = {"httpMethod": "GET", "path": "/api/health", "headers": {}}
+    resp = handler.lambda_handler(event, None)
+    assert resp["statusCode"] == 200 and json.loads(resp["body"]) == {"ok": True}
+
+
+def test_dispatch_post_on_match_detail_is_method_not_allowed(dynamo, call):
+    status, body = call("POST", "/api/matches/m-aaaaaaaaaaaa", {})
+    assert status == 404 and "method not allowed" in body["error"]
+    status, body = call("POST", "/api/matches/m-aaaaaaaaaaaa/transcript/red", {})
+    assert status == 404 and "method not allowed" in body["error"]
+    status, body = call("GET", "/api/matches/m-aaaaaaaaaaaa/transcript")
+    assert status == 404 and body == {"error": "route not found"}
