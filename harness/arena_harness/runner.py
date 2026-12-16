@@ -14,7 +14,7 @@ from pathlib import Path
 from .diffing import diff_workspaces, snapshot
 from .hooks import ArenaHooks
 from .prompts import build_system_prompt
-from .run_state import STATUS_TIMEOUT, Limits, RunState, utcnow
+from .run_state import PHASE_DONE, PHASE_RUNNING, STATUS_TIMEOUT, Limits, RunState, utcnow
 from .sandbox import Sandbox, truncate
 from .storage import Storage
 from .strands_tools import build_tools
@@ -87,6 +87,7 @@ def _run_agent(state: RunState, model, sandbox: Sandbox, task: dict) -> tuple[st
             timeout=max(0.0, state.remaining_s()) + TIMEOUT_GRACE_S,
         )
 
+    state.set_phase(PHASE_RUNNING, "Waiting for model…")
     timer.start()
     try:
         result = asyncio.run(go())
@@ -118,6 +119,7 @@ def run_contestant(
     model_factory: Callable[[Config, dict], object],
     check_timeout_s: float = CHECK_TIMEOUT_S,
     snapshot_dir: Path | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict:
     """Run one contestant end to end and return the ContestantResult that was written to storage.
 
@@ -131,6 +133,7 @@ def run_contestant(
         limits=Limits(),
         storage=storage,
         prefix=cfg.prefix,
+        clock=clock,
     )
     status, error = "error", None
     check: dict = {"passed": None, "output": None, "files_changed": 0}
@@ -138,17 +141,27 @@ def run_contestant(
     task: dict | None = None
     workspace = cfg.workspace
 
+    # Write progress.json before anything slow (task load, workspace download, model calls) so the UI can show
+    # "starting" as soon as the container is alive.
+    state.set_action("Loading task")
+    state.maybe_flush(force=True)
+
     try:
         task = load_task()
         state.limits = Limits.from_task(task.get("limits"))
         state.restart_clock()  # the limits clock starts once the task (and its limits) are known
+        state.set_action("Downloading workspace")
+        state.maybe_flush(force=True)
         prepare_workspace(task)
+        state.set_action("Preparing workspace")
+        state.maybe_flush(force=True)  # the snapshot copy can be slow for a big workspace; make the step visible
         workspace.mkdir(parents=True, exist_ok=True)
         if snapshot_dir is None:
             own_tmp = tempfile.TemporaryDirectory(prefix="ws-initial-")
             snapshot_dir = Path(own_tmp.name) / "initial"
         snapshot(workspace, snapshot_dir)
         sandbox = Sandbox(workspace, deadline_fn=state.remaining_s)
+        state.set_action("Preparing model")
         state.maybe_flush(force=True)
         model = model_factory(cfg, task)
         status, error = _run_agent(state, model, sandbox, task)
@@ -189,6 +202,7 @@ def _finalize_workspace(state, workspace, snapshot_dir, task, check, check_timeo
 
 
 def _write_artifacts(cfg: Config, state: RunState, storage: Storage, diff_text: str, status: str) -> None:
+    state.phase = PHASE_DONE
     state.last_action = "finished" if status == "finished" else f"stopped: {status}"
     for key, body, ctype in (
         ("workspace.diff", diff_text.encode("utf-8"), "text/plain"),

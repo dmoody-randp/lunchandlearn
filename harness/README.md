@@ -86,8 +86,12 @@ Bedrock reports usage only after the stream ends; the harness folds it into the 
 
 ## Artifacts (`s3://<ARTIFACTS_BUCKET>/matches/<match_id>/<side>/`)
 
-* `progress.json` — `{"turns","tool_calls","tokens","last_action","updated_at"}`, written at most every 3 s
-  (plus a forced write at start and end; the final `last_action` is `finished` or `stopped: <status>`). `tokens` = input+output so far.
+* `progress.json` — `{"phase","started_at","turns","tool_calls","tokens","last_action","updated_at"}`, written at most every
+  3 s plus forced writes at process start (before task load / workspace download / workspace snapshot / any model call, `phase` `starting`),
+  at each model-call start, and at the end (`phase` `done`; the final `last_action` is `finished` or `stopped: <status>`).
+  `phase` is `starting` → `running` → `done`; `last_action` is a meaningful step (`Loading task`, `Downloading workspace`,
+  `Preparing workspace` (snapshotting the initial workspace), `Preparing model`, `Waiting for model…`,
+  `Model responded (<tool names>)`, `Model error: <ExceptionType>`, or the last tool call). `tokens` = input+output so far.
 * `transcript.jsonl` — one JSON event per line, `{"t": ISO-8601, "type": ..., ...}` (rewritten with progress while
   running, final copy at the end). String fields are truncated to 8 KB.
   * `model`: `turn`, `text`, `tool_uses` (names) — or `error` (+`traceback`) when the model call/run failed

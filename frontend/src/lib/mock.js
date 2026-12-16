@@ -35,6 +35,11 @@ export const MOCK_FAIL_MARKER = '[mock-fail]'
 
 const STEP_MS = 1100 // one simulated turn per side per ~1.1s
 const QUEUE_MS = 1500
+// After "running" begins the fake container cold-starts: no progress.json at all for COLD_MS, then the harness
+// reports phase 'starting' until STARTUP_MS has passed, then phase 'running' with live turns, then phase 'done'
+// (frozen heartbeat) for a side whose turns are exhausted while the other side is still going.
+const COLD_MS = 1200
+const STARTUP_MS = 3000
 const JUDGE_MS = 3500
 
 function hash(s) {
@@ -209,7 +214,7 @@ export function createMockFetch({now = () => Date.now()} = {}) {
     if (m.status === 'complete' || m.status === 'failed') return
     const p = plan(m)
     const el = now() - Date.parse(m.created_at)
-    const runMs = Math.max(p.redTurns, p.blueTurns) * STEP_MS
+    const runMs = STARTUP_MS + Math.max(p.redTurns, p.blueTurns) * STEP_MS
     if (el < QUEUE_MS) m.status = 'queued'
     else if (el < QUEUE_MS + runMs) m.status = 'running'
     else if (el < QUEUE_MS + runMs + JUDGE_MS) m.status = 'judging'
@@ -219,27 +224,60 @@ export function createMockFetch({now = () => Date.now()} = {}) {
 
   function turnsNow(m, side) {
     const p = plan(m)
-    const el = now() - Date.parse(m.created_at) - QUEUE_MS
+    const el = now() - Date.parse(m.created_at) - QUEUE_MS - STARTUP_MS
     const total = side === 'red' ? p.redTurns : p.blueTurns
     return Math.max(0, Math.min(total, Math.floor(el / STEP_MS)))
   }
 
+  // The real harness flushes progress.json every ~3 s, so the heartbeat age cycles 0..3 s.
+  const heartbeat = () => iso(Math.floor(now() / 3000) * 3000)
+
   function progress(m, side) {
+    const sinceRunning = now() - Date.parse(m.created_at) - QUEUE_MS
+    if (sinceRunning < COLD_MS) return null // container still starting: the harness has not written progress.json
+    const started_at = iso(Date.parse(m.created_at) + QUEUE_MS + COLD_MS)
+    if (sinceRunning < STARTUP_MS) {
+      return {
+        phase: 'starting',
+        started_at,
+        turns: 0,
+        tool_calls: 0,
+        tokens: 0,
+        last_action: sinceRunning < (COLD_MS + STARTUP_MS) / 2 ? 'Downloading workspace' : 'Preparing model',
+        updated_at: heartbeat(),
+      }
+    }
     const turns = turnsNow(m, side)
     const k = sideKpis(m, side, turns)
+    const total = side === 'red' ? plan(m).redTurns : plan(m).blueTurns
+    if (turns >= total) {
+      // This side's planned turns are exhausted while the other corner is still going: like the real harness it
+      // writes a final phase 'done' snapshot and then stops updating, so updated_at freezes at the finish time.
+      return {
+        phase: 'done',
+        started_at,
+        turns,
+        tool_calls: k.tool_calls,
+        tokens: k.input_tokens + k.output_tokens,
+        last_action: 'finished',
+        updated_at: iso(Date.parse(m.created_at) + QUEUE_MS + STARTUP_MS + total * STEP_MS),
+      }
+    }
     const [name, args] = ACTIONS[(hash(m.match_id + side) + turns) % ACTIONS.length]
     return {
+      phase: 'running',
+      started_at,
       turns,
       tool_calls: k.tool_calls,
       tokens: k.input_tokens + k.output_tokens,
-      last_action: turns ? `${name} ${JSON.stringify(args)}` : 'starting up',
-      updated_at: iso(now()),
+      last_action: turns ? `${name} ${JSON.stringify(args)}` : 'Waiting for model…',
+      updated_at: heartbeat(),
     }
   }
 
   function transcript(m, side) {
     const turns = m.status === 'complete' ? m.results[side].kpis.turns : turnsNow(m, side)
-    const start = Date.parse(m.created_at) + QUEUE_MS
+    const start = Date.parse(m.created_at) + QUEUE_MS + STARTUP_MS
     const events = []
     for (let i = 1; i <= turns; i++) {
       const [name, args] = ACTIONS[(hash(m.match_id + side) + i) % ACTIONS.length]

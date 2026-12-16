@@ -47,6 +47,25 @@ describe('VITE_MOCK in-memory API', () => {
     expect((await api.leaderboard())[0]).toHaveProperty('elo')
   })
 
+  it('emits the progress phases in order: no progress.json → starting → running', async () => {
+    saveSession(await api.redeem('demo'))
+    const [task] = await api.tasks()
+    const m = await api.createMatch({task_id: task.task_id, red: 'ergo', blue: 'opus-5-5', judge_model_key: 'opus-5-5', judge_mode: 'single'})
+    clock += 1500 + 300 // queue over, container cold-starting: running but nothing written yet
+    const cold = await api.match(m.match_id)
+    expect(cold.status).toBe('running')
+    expect(cold.progress).toEqual({red: null, blue: null})
+    clock += 1500 // harness alive, still preparing
+    const starting = await api.match(m.match_id)
+    expect(starting.progress.red).toMatchObject({phase: 'starting', turns: 0, tokens: 0})
+    expect(starting.progress.red.last_action).toBeTruthy()
+    expect(starting.progress.red.started_at).toBeTruthy()
+    clock += 2500
+    const running = await api.match(m.match_id)
+    expect(running.progress.blue).toMatchObject({phase: 'running'})
+    expect(running.progress.blue.turns).toBeGreaterThan(0)
+  })
+
   it('a both_orders match completes with a verdict carrying one judgement per ordering', async () => {
     saveSession(await api.redeem('demo'))
     const [task] = await api.tasks()
