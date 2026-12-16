@@ -48,6 +48,20 @@ TASK = {
 failures: list[str] = []
 
 
+def _load_known_phases() -> set[str] | None:
+    """The harness's progress phases, from the golden fixture shared with the harness + frontend contract tests."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "harness", "tests", "fixtures", "progress_phases.json")
+    try:
+        with open(path) as fh:
+            return set(json.load(fh)["phases"])
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"INFO  phase contract fixture not available ({exc}); skipping the progress phase check")
+        return None
+
+
+KNOWN_PHASES = _load_known_phases()
+
+
 def check(cond: bool, label: str, detail: str = "") -> bool:
     print(("PASS  " if cond else "FAIL  ") + label + (f"  [{detail}]" if detail else ""))
     if not cond:
@@ -171,6 +185,9 @@ def main() -> int:
     check(s == 200 and isinstance(tr, list), "(c) transcript before it exists -> 200 [] (NoSuchKey, not 403)", f"status={s}")
     deadline = time.time() + args.timeout_s
     seen, saw_progress, progress_shape_checked, last = [], False, False, None
+    phase_seen: dict[str, set] = {}
+    phase_info_printed: dict[str, bool] = {}
+    bad_phase = False
     while time.time() < deadline:
         s, last = jhttp("GET", base + f"/api/matches/{mid}", session=session)
         if s != 200:
@@ -187,6 +204,21 @@ def main() -> int:
                   "(c) running match: missing progress.json -> null per side", json.dumps(prog)[:200])
         if any(prog.get(side) for side in ("red", "blue")):
             saw_progress = True
+        if last["status"] == "running":
+            # phase contract (harness/tests/fixtures/progress_phases.json): INFO while progress.json is not there yet;
+            # only a progress object carrying an unknown phase is a failure.
+            for side in ("red", "blue"):
+                p = prog.get(side)
+                if not isinstance(p, dict):
+                    if not phase_info_printed.get(side):
+                        phase_info_printed[side] = True
+                        print(f"INFO  {side}: no progress yet while running (container still starting)")
+                    continue
+                phase_seen.setdefault(side, set()).add(p.get("phase"))
+                if KNOWN_PHASES is not None and p.get("phase") not in KNOWN_PHASES:
+                    bad_phase = True
+                    check(False, f"(c) {side} progress phase is a known phase",
+                          f"phase={p.get('phase')!r} known={sorted(KNOWN_PHASES)}")
         if last["status"] in ("complete", "failed"):
             break
         time.sleep(5)
@@ -194,6 +226,11 @@ def main() -> int:
           f"statuses={seen} error={last.get('error') if last else None}")
     # Informational only: a fast match may finish between polls, so this must never fail the smoke test.
     print(f"INFO  live progress.json surfaced while running: {saw_progress}")
+    for side, phases in sorted(phase_seen.items()):
+        print(f"INFO  {side} progress phases seen while running: {sorted(str(p) for p in phases)}")
+    if phase_seen and KNOWN_PHASES is not None and not bad_phase:
+        check(True, "(c) every progress phase seen while running is a known phase",
+              json.dumps({k: sorted(str(p) for p in v) for k, v in phase_seen.items()}))
     if not last or last["status"] != "complete":
         print(json.dumps({k: last.get(k) for k in ("status", "error", "results")}, default=str)[:3000] if last else "")
         return 1

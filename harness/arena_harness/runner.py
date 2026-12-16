@@ -119,6 +119,7 @@ def run_contestant(
     model_factory: Callable[[Config, dict], object],
     check_timeout_s: float = CHECK_TIMEOUT_S,
     snapshot_dir: Path | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict:
     """Run one contestant end to end and return the ContestantResult that was written to storage.
 
@@ -132,6 +133,7 @@ def run_contestant(
         limits=Limits(),
         storage=storage,
         prefix=cfg.prefix,
+        clock=clock,
     )
     status, error = "error", None
     check: dict = {"passed": None, "output": None, "files_changed": 0}
@@ -152,6 +154,7 @@ def run_contestant(
         state.maybe_flush(force=True)
         prepare_workspace(task)
         state.set_action("Preparing workspace")
+        state.maybe_flush(force=True)  # the snapshot copy can be slow for a big workspace; make the step visible
         workspace.mkdir(parents=True, exist_ok=True)
         if snapshot_dir is None:
             own_tmp = tempfile.TemporaryDirectory(prefix="ws-initial-")

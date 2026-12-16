@@ -1,0 +1,9 @@
+{
+  "_comment": "Golden contract between the harness (progress.json 'phase') and the frontend (fighterPhase). Read by harness/tests/test_progress_phases.py and frontend/test/phase.contract.test.js. Change it only together with both sides.",
+  "phases": ["starting", "running", "done"],
+  "frontend_phase": {
+    "starting": "starting",
+    "running": "running",
+    "done": "finishing"
+  }
+}

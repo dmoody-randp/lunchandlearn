@@ -4,7 +4,7 @@ import {Bar, ErrorNote, Loading, ScoreRow, StatusTag} from '../components/ui.jsx
 import {api} from '../lib/client.js'
 import {fmtCost, fmtDelta, fmtTokens, modelName, summarizeEvent} from '../lib/format.js'
 import {useAsync, useNow} from '../lib/hooks.js'
-import {fighterPhase, fmtElapsed, heartbeatAgeS, heartbeatText, isStale} from '../lib/phase.js'
+import {fighterPhase, fmtElapsed, heartbeatAgeS, heartbeatText, isStale, showsHeartbeat} from '../lib/phase.js'
 
 const POLL_MS = 2000
 const TERMINAL = ['complete', 'failed']
@@ -27,9 +27,9 @@ function PhaseIndicator({match, side, now}) {
   const {phase, label, detail} = fighterPhase(match, side)
   if (phase === 'complete' || phase === 'failed') return null
   const p = match?.progress?.[side]
-  const age = phase === 'starting' || phase === 'running' || phase === 'finishing' ? heartbeatAgeS(p, now) : null
+  const live = showsHeartbeat(phase) // starting | running; a finishing fighter shows neither pulse nor heartbeat
+  const age = live ? heartbeatAgeS(p, now) : null
   const stale = isStale(age)
-  const live = phase === 'starting' || phase === 'running'
   return (
     <div className={`phase phase-${phase}`} data-testid={`phase-${side}`} data-phase={phase}>
       <div className="phase-label">
@@ -246,9 +246,10 @@ export default function Match({id, initialFilter}) {
   }
   const complete = match.status === 'complete' && match.verdict
   const winner = complete ? match.verdict.winner : null
-  // Whole-match timer: ticks while live, freezes at completed_at once terminal (falls back to now if absent).
-  const endMs = !live && Date.parse(match.completed_at) ? Date.parse(match.completed_at) : now
-  const elapsed = fmtElapsed(match.created_at, endMs)
+  // Whole-match timer: ticks while live, freezes at completed_at once terminal. A terminal match without a
+  // usable completed_at has no honest duration, so the timer is hidden rather than showing a made-up value.
+  const completedMs = Date.parse(match.completed_at)
+  const elapsed = live ? fmtElapsed(match.created_at, now) : Number.isNaN(completedMs) ? '' : fmtElapsed(match.created_at, completedMs)
 
   return (
     <div>

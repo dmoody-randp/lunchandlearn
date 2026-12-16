@@ -36,7 +36,8 @@ export const MOCK_FAIL_MARKER = '[mock-fail]'
 const STEP_MS = 1100 // one simulated turn per side per ~1.1s
 const QUEUE_MS = 1500
 // After "running" begins the fake container cold-starts: no progress.json at all for COLD_MS, then the harness
-// reports phase 'starting' until STARTUP_MS has passed, then phase 'running' with live turns.
+// reports phase 'starting' until STARTUP_MS has passed, then phase 'running' with live turns, then phase 'done'
+// (frozen heartbeat) for a side whose turns are exhausted while the other side is still going.
 const COLD_MS = 1200
 const STARTUP_MS = 3000
 const JUDGE_MS = 3500
@@ -248,6 +249,20 @@ export function createMockFetch({now = () => Date.now()} = {}) {
     }
     const turns = turnsNow(m, side)
     const k = sideKpis(m, side, turns)
+    const total = side === 'red' ? plan(m).redTurns : plan(m).blueTurns
+    if (turns >= total) {
+      // This side's planned turns are exhausted while the other corner is still going: like the real harness it
+      // writes a final phase 'done' snapshot and then stops updating, so updated_at freezes at the finish time.
+      return {
+        phase: 'done',
+        started_at,
+        turns,
+        tool_calls: k.tool_calls,
+        tokens: k.input_tokens + k.output_tokens,
+        last_action: 'finished',
+        updated_at: iso(Date.parse(m.created_at) + QUEUE_MS + STARTUP_MS + total * STEP_MS),
+      }
+    }
     const [name, args] = ACTIONS[(hash(m.match_id + side) + turns) % ACTIONS.length]
     return {
       phase: 'running',

@@ -222,6 +222,37 @@ describe('Match screen phase indicators (fake timers)', () => {
     expect(text('[data-testid=elapsed]')).toContain('1:30')
   })
 
+  it('finishing (this side done, other still running): label only — no pulse, no heartbeat, no amber text', async () => {
+    // updated_at is 5 minutes old: a finished harness has stopped writing, which must not read as "stale".
+    const done = prog({phase: 'done', last_action: 'finished', updated_at: iso(T0 - 300000)})
+    api.match.mockResolvedValue(mk('running', {progress: {red: done, blue: prog()}}))
+    await render()
+    const red = q('[data-testid=phase-red]')
+    expect(red.dataset.phase).toBe('finishing')
+    expect(red.className).toContain('phase-finishing')
+    expect(text('[data-testid=phase-red]')).toContain('Finished — waiting for the other corner')
+    expect(q('[data-testid=pulse-red]').className).not.toContain('pulse')
+    expect(q('[data-testid=heartbeat-red]')).toBeNull()
+    expect(red.textContent).not.toMatch(/last update|still working/)
+    expect(red.querySelector('.stale')).toBeNull()
+    await advance(60000) // and it never turns amber as time passes
+    expect(q('[data-testid=heartbeat-red]')).toBeNull()
+    expect(q('[data-testid=phase-red]').dataset.phase).toBe('finishing')
+    // the other corner is unaffected
+    expect(q('[data-testid=phase-blue]').dataset.phase).toBe('running')
+    expect(q('[data-testid=heartbeat-blue]')).not.toBeNull()
+  })
+
+  it('terminal match without completed_at: the elapsed timer is hidden (not a made-up duration)', async () => {
+    api.match.mockResolvedValue(mk('complete', {completed_at: undefined}))
+    vi.setSystemTime(T0 + 200000)
+    await render()
+    expect(q('[data-testid=elapsed]')).not.toBeNull()
+    expect(text('[data-testid=elapsed]')).toBe('')
+    await advance(10000)
+    expect(text('[data-testid=elapsed]')).toBe('')
+  })
+
   it('shows the transition from starting to running as polls arrive', async () => {
     api.match
       .mockResolvedValueOnce(mk('running', {progress: {red: null, blue: null}}))

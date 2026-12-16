@@ -3,6 +3,11 @@
 
 export const STALE_S = 30
 
+/** Phases during which the fighter is expected to be writing progress. A finishing fighter has stopped
+ *  writing on purpose (its harness is done), so a heartbeat age would only ever look stale. */
+export const HEARTBEAT_PHASES = ['starting', 'running']
+export const showsHeartbeat = phase => HEARTBEAT_PHASES.includes(phase)
+
 /**
  * -> {phase, label, detail}. phase is one of queued | starting | running | finishing | judging | complete | failed.
  *  - queued: workflow not started
