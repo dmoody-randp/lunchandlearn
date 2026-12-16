@@ -8,7 +8,9 @@
     "dev:mock": "VITE_MOCK=1 vite",
     "build": "vite build --base=./",
     "build:mock": "VITE_MOCK=1 vite build --base=./",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:prod": "vite build --base=./ && node scripts/assert-not-mock.mjs dist",
+    "check:not-mock": "node scripts/assert-not-mock.mjs dist"
   },
   "dependencies": {
     "react": "^18.3.1",

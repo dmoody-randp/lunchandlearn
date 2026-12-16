@@ -1,6 +1,7 @@
-import React, {useEffect, useState} from 'react'
+import React, {useEffect, useState, useSyncExternalStore} from 'react'
 import {api} from '../lib/client.js'
 import {consumeMagicToken, parseMagicToken} from '../lib/magic.js'
+import {hasSession, subscribeSession} from '../lib/session.js'
 
 export function AccessRequired({message}) {
   return (
@@ -17,6 +18,7 @@ export function AccessRequired({message}) {
 
 /** #/magic?token=... — redeems the fragment token, stores the session, strips the URL. */
 export function Magic({onDone}) {
+  const signedIn = useSyncExternalStore(subscribeSession, () => hasSession())
   const [state, setState] = useState(() =>
     parseMagicToken(window.location.hash) ? {status: 'working'} : {status: 'none'},
   )
@@ -38,6 +40,23 @@ export function Magic({onDone}) {
     return (
       <div className="panel hero">
         <div className="big disp pulse">Checking your pass…</div>
+      </div>
+    )
+  }
+  if (signedIn) {
+    // A usable session already exists (e.g. an old/duplicate link was opened in a signed-in browser):
+    // don't claim access is required.
+    return (
+      <div className="panel hero">
+        <div className="big disp">You are signed in</div>
+        {state.status === 'error' && (
+          <div className="note err">Magic link could not be redeemed: {state.error}. Your existing session is still active.</div>
+        )}
+        <p className="dim">
+          <a href="#/arena" style={{color: 'var(--amber)'}}>
+            Go to the arena
+          </a>
+        </p>
       </div>
     )
   }

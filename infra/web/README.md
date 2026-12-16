@@ -15,7 +15,9 @@ Creates:
 - SSM parameter `/llm-arena/web_url` (`https://<distribution domain>`), `overwrite = true`.
 
 Prerequisites (other stacks): the bucket `llm-arena-web-<account_id>` (foundation) and SSM `/llm-arena/api_endpoint`
-(api stack) must exist, so apply order is foundation → … → api → web. The stack only *reads* the bucket; it adds its policy.
+(api stack) must exist, so apply order is foundation → … → api → web. Foundation creates the bucket **without a bucket
+policy**; this stack looks the bucket up (data source) and **owns the bucket policy** (the CloudFront-only
+`s3:GetObject` statement above). Do not add a competing `aws_s3_bucket_policy` for the same bucket elsewhere.
 
 Outputs: `web_url`, `distribution_id` (for `aws cloudfront create-invalidation`), `site_bucket`.
 

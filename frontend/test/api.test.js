@@ -83,4 +83,29 @@ describe('API client', () => {
     saveSession({session: 'old', expires_at: new Date(Date.now() - 1000).toISOString()})
     expect(loadSession()).toBeNull()
   })
+
+  it('turns an HTML 502 gateway page into a generic ApiError with the status', async () => {
+    const api = createClient({
+      fetchImpl: async () => new Response('<html><body>502 Bad Gateway</body></html>', {status: 502}),
+    })
+    await expect(api.tasks()).rejects.toMatchObject({name: 'ApiError', status: 502, message: 'Request failed (502)'})
+  })
+
+  it('a 200 with a non-JSON body resolves to null (lists become []) — current behavior, not an error', async () => {
+    const api = createClient({fetchImpl: async () => new Response('OK, not json', {status: 200})})
+    expect(await api.health()).toBeNull()
+    expect(await api.tasks()).toEqual([])
+    expect(await api.leaderboard()).toEqual([])
+  })
+
+  it('reports a failure while reading the response body as a network error (status 0)', async () => {
+    const res = {status: 200, ok: true, text: async () => { throw new Error('stream reset') }}
+    const api = createClient({fetchImpl: async () => res})
+    await expect(api.health()).rejects.toMatchObject({name: 'ApiError', status: 0, message: expect.stringContaining('stream reset')})
+  })
+
+  it('an empty error body falls back to the status message', async () => {
+    const api = createClient({fetchImpl: async () => new Response('', {status: 503})})
+    await expect(api.models()).rejects.toMatchObject({status: 503, message: 'Request failed (503)'})
+  })
 })

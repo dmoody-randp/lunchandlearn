@@ -35,6 +35,32 @@ export function buildTaskPayload(f, files) {
   return body
 }
 
+const LIMIT_LABELS = {max_turns: 'max turns', timeout_s: 'timeout', max_tokens: 'max tokens'}
+
+// Blank / whitespace-only / non-numeric input is invalid; Number('') === 0 must never be treated as a value.
+function positiveInt(v) {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v > 0
+  if (typeof v !== 'string' || !v.trim()) return false
+  const n = Number(v)
+  return Number.isSafeInteger(n) && n > 0
+}
+
+/**
+ * Pure validation of the add-task form. `workspace` is the parseWorkspaceFiles() result
+ * ({files, errors}) or null. Returns {valid, errors} with human-readable messages.
+ */
+export function validateTaskForm(f, workspace) {
+  const errors = []
+  if (!String(f?.name ?? '').trim()) errors.push('Name is required')
+  if (!String(f?.prompt ?? '').trim()) errors.push('Prompt is required')
+  for (const k of Object.keys(LIMIT_LABELS)) {
+    if (!positiveInt(f?.[k])) errors.push(`Limit "${LIMIT_LABELS[k]}" must be a positive whole number`)
+  }
+  if (!Array.isArray(f?.tools) || f.tools.length === 0) errors.push('Select at least one tool')
+  if (workspace?.errors?.length) errors.push(...workspace.errors)
+  return {valid: errors.length === 0, errors}
+}
+
 function AddForm({onAdded}) {
   const [f, setF] = useState(BLANK)
   const [busy, setBusy] = useState(false)
@@ -43,8 +69,7 @@ function AddForm({onAdded}) {
   const ws = useMemo(() => parseWorkspaceFiles(f.workspace), [f.workspace])
   const set = k => e => setF({...f, [k]: e.target.value})
   const toggleTool = t => setF({...f, tools: f.tools.includes(t) ? f.tools.filter(x => x !== t) : [...f.tools, t]})
-  const limitsOk = [f.max_turns, f.timeout_s, f.max_tokens].every(v => Number.isInteger(Number(v)) && Number(v) > 0)
-  const valid = f.name.trim() && f.prompt.trim() && f.tools.length && limitsOk && !ws.errors.length
+  const {valid} = validateTaskForm(f, ws)
 
   async function submit(e) {
     e.preventDefault()

@@ -12,7 +12,8 @@ locals {
   api_origin_id = "http-api"
 }
 
-# The site bucket is created (private, SSE-S3, public access blocked) by infra/foundation.
+# The site bucket is created (private, SSE-S3, public access blocked, no bucket policy) by infra/foundation;
+# this stack only looks it up and owns its bucket policy (aws_s3_bucket_policy.site below).
 data "aws_s3_bucket" "site" {
   bucket = local.site_bucket
 }

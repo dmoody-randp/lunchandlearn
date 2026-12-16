@@ -157,6 +157,9 @@ export default function Match({id, initialFilter}) {
   const [error, setError] = useState(null)
   const [events, setEvents] = useState({red: [], blue: []})
   const [filter, setFilter] = useState(['red', 'blue'].includes(initialFilter) ? initialFilter : 'all')
+  useEffect(() => {
+    setFilter(['red', 'blue'].includes(initialFilter) ? initialFilter : 'all')
+  }, [initialFilter])
   const [hit, setHit] = useState({red: false, blue: false})
   const lastTurns = useRef({red: 0, blue: 0})
   const models = useAsync(() => api.models(), [])

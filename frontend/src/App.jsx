@@ -1,7 +1,7 @@
 import React, {useEffect, useState, useSyncExternalStore} from 'react'
 import {MOCK} from './lib/client.js'
 import {parseRoute, navigate, TABS} from './lib/router.js'
-import {clearSession, hasSession, subscribeSession} from './lib/session.js'
+import {clearSession, hasSession, loadSession, sessionTtlMs, subscribeSession} from './lib/session.js'
 import {AccessRequired, Magic} from './screens/Access.jsx'
 import Arena from './screens/Arena.jsx'
 import History from './screens/History.jsx'
@@ -18,6 +18,16 @@ export default function App() {
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
+
+  // Expire the session reactively while the tab sits idle: re-check when it is due
+  // (loadSession drops the expired entry and notifies subscribers).
+  useEffect(() => {
+    if (!authed) return undefined
+    const ttl = sessionTtlMs()
+    if (ttl === null) return undefined
+    const timer = setTimeout(() => loadSession(), Math.min(ttl + 50, 2 ** 31 - 1))
+    return () => clearTimeout(timer)
+  }, [authed])
 
   const active = route.name === 'match' ? 'history' : route.name
   let body

@@ -1,6 +1,6 @@
 import {beforeEach, describe, expect, it} from 'vitest'
 import {createClient} from '../src/lib/api.js'
-import {createMockFetch} from '../src/lib/mock.js'
+import {createMockFetch, MOCK_FAIL_MARKER} from '../src/lib/mock.js'
 import {loadSession, saveSession} from '../src/lib/session.js'
 
 describe('VITE_MOCK in-memory API', () => {
@@ -45,6 +45,44 @@ describe('VITE_MOCK in-memory API', () => {
     expect(done.verdict.total).toHaveProperty('red')
     expect(done.elo_delta.red + done.elo_delta.blue).toBeCloseTo(0, 5)
     expect((await api.leaderboard())[0]).toHaveProperty('elo')
+  })
+
+  it('a both_orders match completes with a verdict carrying one judgement per ordering', async () => {
+    saveSession(await api.redeem('demo'))
+    const [task] = await api.tasks()
+    const m = await api.createMatch({task_id: task.task_id, red: 'sonnet-5-5', blue: 'haiku-5-5', judge_model_key: 'opus-5-5', judge_mode: 'both_orders'})
+    expect(m.judge.mode).toBe('both_orders')
+    clock += 120000
+    const done = await api.match(m.match_id)
+    expect(done.status).toBe('complete')
+    expect(done.verdict).toMatchObject({mode: 'both_orders', judge_model_key: 'opus-5-5'})
+    expect(['red', 'blue', 'draw']).toContain(done.verdict.winner)
+    expect(done.verdict.raw_judgements.map(j => j.order)).toEqual(['XY', 'YX'])
+  })
+
+  it('seeds a finished both_orders match in the history', async () => {
+    saveSession(await api.redeem('demo'))
+    const seeded = (await api.matches()).filter(x => x.verdict?.mode === 'both_orders')
+    expect(seeded).toHaveLength(1)
+    expect(seeded[0].status).toBe('complete')
+  })
+
+  it(`a task named with ${MOCK_FAIL_MARKER} produces a failed match: no verdict, no Elo change, a crashed side`, async () => {
+    saveSession(await api.redeem('demo'))
+    const before = await api.leaderboard()
+    const task = await api.createTask({name: `Doomed ${MOCK_FAIL_MARKER}`, type: 'coding', difficulty: 'easy', prompt: 'p', tools: ['files']})
+    const m = await api.createMatch({task_id: task.task_id, red: 'ergo', blue: 'opus-5-5', judge_model_key: 'opus-5-5', judge_mode: 'single'})
+    clock += 6000
+    expect((await api.match(m.match_id)).status).toBe('running')
+    clock += 120000
+    const failed = await api.match(m.match_id)
+    expect(failed.status).toBe('failed')
+    expect(failed.error).toBeTruthy()
+    expect(failed).not.toHaveProperty('verdict')
+    expect(failed).not.toHaveProperty('elo_delta')
+    expect(failed.results.blue.status).toBe('error')
+    expect((await api.leaderboard()).map(r => r.elo)).toEqual(before.map(r => r.elo))
+    expect((await api.match(m.match_id)).status).toBe('failed') // stays failed on later polls
   })
 
   it('validates match and task creation', async () => {

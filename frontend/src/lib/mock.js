@@ -29,6 +29,10 @@ const ACTIONS = [
   ['run_shell', {cmd: 'ruff check'}],
 ]
 
+// A task whose name contains this marker makes every match on it end `failed` (workflow error;
+// the blue corner ends with status `error`), so the failure UI can be exercised without a backend.
+export const MOCK_FAIL_MARKER = '[mock-fail]'
+
 const STEP_MS = 1100 // one simulated turn per side per ~1.1s
 const QUEUE_MS = 1500
 const JUDGE_MS = 3500
@@ -107,6 +111,27 @@ export function createMockFetch({now = () => Date.now()} = {}) {
     }
   }
 
+  function fail(m, plans) {
+    const results = {}
+    for (const [side, turns] of [['red', plans.redTurns], ['blue', Math.max(1, Math.floor(plans.blueTurns / 2))]]) {
+      const broke = side === 'blue'
+      results[side] = {
+        match_id: m.match_id,
+        side,
+        model_key: m[side].model_key,
+        bedrock_id: CATALOG.find(c => c[0] === m[side].model_key)[2],
+        status: broke ? 'error' : 'finished',
+        final_answer: broke ? null : 'Fixed the off-by-one in paginate() and added a regression test.',
+        error: broke ? 'harness container exited with code 137' : null,
+        kpis: sideKpis(m, side, turns),
+      }
+    }
+    m.results = results
+    m.error = 'Contestant blue crashed: harness container exited with code 137'
+    m.completed_at = iso(now())
+    m.status = 'failed'
+  }
+
   function finish(m, plans) {
     const results = {}
     for (const [side, turns] of [['red', plans.redTurns], ['blue', plans.blueTurns]]) {
@@ -147,7 +172,14 @@ export function createMockFetch({now = () => Date.now()} = {}) {
         winner === 'draw'
           ? 'Contestants X and Y were effectively level: both fixed the bug with comparable verification. Declared a draw.'
           : `Contestant ${winLabel} diagnosed the root cause earlier and verified the fix, while the other burned extra turns on unrelated edits. De-blinded: ${winLabel} was the ${winner} corner (${m[winner].model_key}).`,
-      raw_judgements: [{X: {score: 80}, Y: {score: 70}, winner: 'X'}],
+      // both_orders: the judge scores the pair twice, once per presentation order.
+      raw_judgements:
+        m.judge.mode === 'both_orders'
+          ? [
+              {order: 'XY', X: {score: 80}, Y: {score: 70}, winner: 'X'},
+              {order: 'YX', X: {score: 78}, Y: {score: 72}, winner: 'X'},
+            ]
+          : [{X: {score: 80}, Y: {score: 70}, winner: 'X'}],
     }
     // Elo (K=32), applied once.
     const sr = winner === 'red' ? 1 : winner === 'draw' ? 0.5 : 0
@@ -181,6 +213,7 @@ export function createMockFetch({now = () => Date.now()} = {}) {
     if (el < QUEUE_MS) m.status = 'queued'
     else if (el < QUEUE_MS + runMs) m.status = 'running'
     else if (el < QUEUE_MS + runMs + JUDGE_MS) m.status = 'judging'
+    else if (String(m.task_name).includes(MOCK_FAIL_MARKER)) fail(m, p)
     else finish(m, p)
   }
 
@@ -256,10 +289,16 @@ export function createMockFetch({now = () => Date.now()} = {}) {
   }
 
   // Seed a few finished matches so History / Leaderboard are not empty.
-  const seedKeys = [['ergo', 'opus-5-5'], ['sonnet-5-5', 'nova-pro'], ['haiku-5-5', 'nova-2-lite'], ['opus-5-5', 'sonnet-5-5']]
-  seedKeys.forEach(([red, blue], i) => {
+  // The last one is judged in both_orders mode.
+  const seedKeys = [
+    ['ergo', 'opus-5-5'],
+    ['sonnet-5-5', 'nova-pro'],
+    ['haiku-5-5', 'nova-2-lite'],
+    ['opus-5-5', 'sonnet-5-5', 'both_orders'],
+  ]
+  seedKeys.forEach(([red, blue, judge_mode], i) => {
     const created = now() - (i + 1) * 3600000
-    const m = newMatch({task: tasks[i % tasks.length], red, blue, created})
+    const m = newMatch({task: tasks[i % tasks.length], red, blue, judge_mode, created})
     finish(m, plan(m))
     m.completed_at = iso(created + 600000)
   })

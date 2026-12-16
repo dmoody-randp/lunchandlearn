@@ -15,10 +15,18 @@ function byteLength(s) {
   return new TextEncoder().encode(s).length
 }
 
+// File names that would collide with Object.prototype members on a plain {} (files['__proto__'] = ...
+// silently drops the file), so they are refused outright.
+const RESERVED_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+
+// Advisory only: the server/harness canonicalizes and confines paths again.
 function pathError(p) {
   if (p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)) return `path must be relative: ${p}`
   if (p.includes('\\')) return `use forward slashes in path: ${p}`
-  if (p.split('/').some(seg => seg === '..' || seg === '')) return `invalid path: ${p}`
+  if (p.includes('\0')) return 'path must not contain NUL bytes'
+  const segs = p.split('/')
+  if (segs.some(seg => seg === '..' || seg === '.' || seg === '')) return `invalid path: ${p}`
+  if (RESERVED_NAMES.has(p)) return `reserved file name: ${p}`
   return null
 }
 

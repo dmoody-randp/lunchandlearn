@@ -1,14 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import React, {act} from 'react'
 import {createRoot} from 'react-dom/client'
-
-globalThis.IS_REACT_ACT_ENVIRONMENT = true
-
-const settle = async (ms = 400) => {
-  await act(async () => {
-    await new Promise(r => setTimeout(r, ms))
-  })
-}
+import {gotoHash, waitFor} from './helpers.js'
 
 describe('App in mock mode (smoke)', () => {
   let root
@@ -46,8 +39,7 @@ describe('App in mock mode (smoke)', () => {
 
   it('renders arena, tasks, leaderboard, history and a match view', async () => {
     const {api} = await mount()
-    await settle()
-    expect(el.textContent).toContain('Challenge (from task library)')
+    await waitFor(() => expect(el.textContent).toContain('Challenge (from task library)'))
     expect(el.querySelector('button.btn').textContent).toContain('Fight')
 
     for (const [hash, text] of [
@@ -55,23 +47,26 @@ describe('App in mock mode (smoke)', () => {
       ['#/leaderboard', 'Win %'],
       ['#/history', 'Match history'],
     ]) {
-      await act(async () => {
-        window.location.hash = hash
-        window.dispatchEvent(new HashChangeEvent('hashchange'))
-      })
-      await settle()
-      expect(el.textContent).toContain(text)
+      await gotoHash(hash)
+      await waitFor(() => expect(el.textContent).toContain(text))
     }
-    expect(el.textContent).toContain('Claude Opus 5.5')
+    await waitFor(() => expect(el.textContent).toContain('Claude Opus 5.5'))
 
     const [m] = await api.matches()
-    await act(async () => {
-      window.location.hash = `#/match/${m.match_id}`
-      window.dispatchEvent(new HashChangeEvent('hashchange'))
-    })
-    await settle(600)
-    expect(el.textContent).toContain(m.match_id)
-    expect(el.textContent).toMatch(/And the winner is|No winner/)
+    const models = await api.models()
+    expect(m.verdict.winner).toMatch(/^(red|blue|draw)$/)
+    await gotoHash(`#/match/${m.match_id}`)
+    await waitFor(() => expect(el.textContent).toContain(m.match_id))
+    await waitFor(() => expect(el.querySelector('.banner .big.disp')).not.toBeNull())
+
+    const expectedWinner =
+      m.verdict.winner === 'draw' ? 'Draw' : models.find(x => x.model_key === m[m.verdict.winner].model_key).display
+    const banner = [...el.querySelectorAll('.banner')].find(b => b.textContent.match(/And the winner is|No winner/))
+    expect(banner.querySelector('.big').textContent).toBe(expectedWinner)
+    expect(banner.textContent).toContain(m.verdict.winner === 'draw' ? 'No winner' : 'And the winner is')
+    if (m.verdict.winner !== 'draw') {
+      expect(banner.querySelector('.big').className).toContain(`winner-${m.verdict.winner}`)
+    }
     expect(el.textContent).toContain('Contestant X')
   })
 })

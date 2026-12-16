@@ -72,4 +72,24 @@ describe('consumeMagicToken (magic-link redeem flow)', () => {
     expect(await consumeMagicToken({api: createClient({fetchImpl: f})})).toEqual({status: 'none'})
     expect(f).not.toHaveBeenCalled()
   })
+
+  it('reports a network failure (status 0) as an error and still strips the token', async () => {
+    setHash(`#/magic?token=${TOKEN}`)
+    const api = createClient({fetchImpl: async () => { throw new Error('offline') }})
+    const res = await consumeMagicToken({api})
+    expect(res.status).toBe('error')
+    expect(res.error).toMatch(/Network error: offline/)
+    expect(loadSession()).toBeNull()
+    expect(window.location.href).not.toContain(TOKEN)
+    expect(window.location.hash).toBe('#/magic')
+  })
+
+  it('treats a 200 without a session as an error and stores nothing', async () => {
+    setHash(`#/magic?token=${TOKEN}`)
+    const api = createClient({fetchImpl: async () => new Response(JSON.stringify({expires_at: '2999-01-01T00:00:00Z'}), {status: 200})})
+    const res = await consumeMagicToken({api})
+    expect(res).toEqual({status: 'error', error: 'Server did not return a session'})
+    expect(loadSession()).toBeNull()
+    expect(window.location.hash).toBe('#/magic')
+  })
 })

@@ -4,11 +4,14 @@ import {useCallback, useEffect, useRef, useState} from 'react'
 export function useAsync(fn, deps = []) {
   const [state, setState] = useState({data: null, error: null, loading: true})
   const alive = useRef(true)
+  const seq = useRef(0)
   const run = useCallback(() => {
+    const mine = ++seq.current
+    const current = () => alive.current && seq.current === mine // only the latest request may write state
     setState(s => ({...s, loading: true}))
     return fn().then(
-      data => alive.current && setState({data, error: null, loading: false}),
-      error => alive.current && setState(s => ({data: s.data, error, loading: false})),
+      data => current() && setState({data, error: null, loading: false}),
+      error => current() && setState(s => ({data: s.data, error, loading: false})),
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)

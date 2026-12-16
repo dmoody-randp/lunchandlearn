@@ -51,17 +51,19 @@ export function createClient({
       if (s) headers.Authorization = `Bearer ${s.session}`
     }
     let res
+    let text
     try {
       res = await doFetch(root + path, {
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
       })
+      // Reading the body can fail mid-stream too; treat it like any other network failure.
+      text = await res.text()
     } catch (e) {
       throw new ApiError(`Network error: ${e.message || e}`, 0)
     }
     let data = null
-    const text = await res.text()
     if (text) {
       try {
         data = JSON.parse(text)
