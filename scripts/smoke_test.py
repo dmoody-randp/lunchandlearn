@@ -169,18 +169,8 @@ def main() -> int:
     # (c) transcript/progress for keys that do not exist yet must be a clean "not yet"
     s, tr = jhttp("GET", base + f"/api/matches/{mid}/transcript/red", session=session)
     check(s == 200 and isinstance(tr, list), "(c) transcript before it exists -> 200 [] (NoSuchKey, not 403)", f"status={s}")
-    # ... and a side that has not written progress.json yet reports null (never an error / 403).
-    s, early = jhttp("GET", base + f"/api/matches/{mid}", session=session)
-    early_prog = early.get("progress") if s == 200 and isinstance(early, dict) else None
-    if early_prog is None:
-        print(f"INFO  match not running yet (status={early.get('status') if isinstance(early, dict) else s}); "
-              "progress-null check deferred to the poll loop")
-    else:
-        check(set(early_prog) == {"red", "blue"} and all(v is None or isinstance(v, dict) for v in early_prog.values()),
-              "(c) missing progress.json -> null per side", json.dumps(early_prog)[:200])
-
     deadline = time.time() + args.timeout_s
-    seen, saw_progress, last = [], False, None
+    seen, saw_progress, progress_shape_checked, last = [], False, False, None
     while time.time() < deadline:
         s, last = jhttp("GET", base + f"/api/matches/{mid}", session=session)
         if s != 200:
@@ -190,6 +180,11 @@ def main() -> int:
             seen.append(last["status"])
             print(f"  status -> {last['status']}")
         prog = last.get("progress") or {}
+        if last["status"] == "running" and not progress_shape_checked and "progress" in last:
+            # A side that has not written progress.json yet must read as null (NoSuchKey), never an error / 403.
+            progress_shape_checked = True
+            check(set(prog) == {"red", "blue"} and all(v is None or isinstance(v, dict) for v in prog.values()),
+                  "(c) running match: missing progress.json -> null per side", json.dumps(prog)[:200])
         if any(prog.get(side) for side in ("red", "blue")):
             saw_progress = True
         if last["status"] in ("complete", "failed"):
