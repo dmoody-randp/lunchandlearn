@@ -60,3 +60,33 @@ resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
     }
   }
 }
+
+# Deny any non-TLS access to the artifacts bucket.
+# The web bucket intentionally has NO bucket policy here: infra/web owns its
+# OAC policy, and two aws_s3_bucket_policy resources on one bucket would conflict.
+data "aws_iam_policy_document" "artifacts_secure_transport" {
+  statement {
+    sid       = "DenyInsecureTransport"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "artifacts" {
+  bucket = aws_s3_bucket.artifacts.id
+  policy = data.aws_iam_policy_document.artifacts_secure_transport.json
+
+  depends_on = [aws_s3_bucket_public_access_block.artifacts]
+}

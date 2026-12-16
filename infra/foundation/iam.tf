@@ -34,10 +34,17 @@ data "aws_iam_policy_document" "contestant_task" {
   }
 
   statement {
-    sid       = "ArtifactsObjectsRW"
+    sid       = "ArtifactsTasksRead"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/tasks/*"]
+  }
+
+  statement {
+    sid       = "ArtifactsMatchesRW"
     effect    = "Allow"
     actions   = ["s3:GetObject", "s3:PutObject"]
-    resources = ["${aws_s3_bucket.artifacts.arn}/*"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/matches/*"]
   }
 
   statement {
@@ -45,17 +52,18 @@ data "aws_iam_policy_document" "contestant_task" {
     effect    = "Allow"
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.artifacts.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["matches/*", "tasks/*"]
+    }
   }
 
   statement {
-    sid    = "TasksTableRead"
-    effect = "Allow"
-    actions = [
-      "dynamodb:GetItem",
-      "dynamodb:BatchGetItem",
-      "dynamodb:Query",
-      "dynamodb:Scan",
-    ]
+    sid       = "TasksTableRead"
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem"]
     resources = [aws_dynamodb_table.tasks.arn]
   }
 }
