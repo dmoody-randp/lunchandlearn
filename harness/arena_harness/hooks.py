@@ -63,10 +63,12 @@ class ArenaHooks(HookProvider):
             event.cancel = _LIMIT_MESSAGES[limit]
             return
         self.state.begin_turn()
-        self.state.maybe_flush()
+        self.state.set_action("Waiting for model…")
+        self.state.maybe_flush(force=True)  # one small put per model call; calls take seconds
 
     def after_model(self, event: AfterModelCallEvent) -> None:
         if event.exception is not None:
+            self.state.set_action(f"Model error: {type(event.exception).__name__}")
             self.state.event(
                 "model", turn=self.state.turns, error=f"{type(event.exception).__name__}: {event.exception}"
             )
@@ -77,6 +79,7 @@ class ArenaHooks(HookProvider):
         if not tool_uses:
             # Only a terminal turn (no toolUse blocks) is the final answer; a textless one clears any stale value.
             self.state.final_answer = text if text.strip() else ""
+        self.state.set_action(f"Model responded ({', '.join(tool_uses)})" if tool_uses else "Model responded")
         self.state.event(
             "model",
             turn=self.state.turns,

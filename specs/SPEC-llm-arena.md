@@ -202,8 +202,9 @@ All routes under `/api`. JSON in/out. All routes except `POST /api/auth/redeem` 
 Errors: `{"error":"<message>"}` with 400/401/404/500. CORS not needed (same origin via
 CloudFront) but allow `*` for local dev.
 
-Harness writes `progress.json` (`{"turns","tool_calls","tokens","last_action","updated_at"}`)
-at most every 3 s so the UI can animate the live fight by polling every 2 s.
+Harness writes `progress.json` (`{"phase","started_at","turns","tool_calls","tokens","last_action","updated_at"}`,
+`phase` = `starting` | `running` | `done`) at most every 3 s (plus at process start and at each model-call start) so
+the UI can animate the live fight by polling every 2 s and show a "starting container" state before the first turn.
 
 ## 9. Magic-link auth
 

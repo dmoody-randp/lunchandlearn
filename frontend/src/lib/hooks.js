@@ -24,3 +24,15 @@ export function useAsync(fn, deps = []) {
   }, [run])
   return {...state, reload: run}
 }
+
+/** Current time (ms), re-read every `ms` while `active`; used for elapsed timers and heartbeat ages. */
+export function useNow(active = true, ms = 1000) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return undefined
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), ms)
+    return () => clearInterval(t)
+  }, [active, ms])
+  return now
+}

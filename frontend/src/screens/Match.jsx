@@ -3,7 +3,8 @@ import Mech from '../components/Mech.jsx'
 import {Bar, ErrorNote, Loading, ScoreRow, StatusTag} from '../components/ui.jsx'
 import {api} from '../lib/client.js'
 import {fmtCost, fmtDelta, fmtTokens, modelName, summarizeEvent} from '../lib/format.js'
-import {useAsync} from '../lib/hooks.js'
+import {useAsync, useNow} from '../lib/hooks.js'
+import {fighterPhase, fmtElapsed, heartbeatAgeS, heartbeatText, isStale} from '../lib/phase.js'
 
 const POLL_MS = 2000
 const TERMINAL = ['complete', 'failed']
@@ -22,7 +23,34 @@ function kpiView(match, side) {
   }
 }
 
-function Fighter({side, name, match, maxTurns, hit, ko}) {
+function PhaseIndicator({match, side, now}) {
+  const {phase, label, detail} = fighterPhase(match, side)
+  if (phase === 'complete' || phase === 'failed') return null
+  const p = match?.progress?.[side]
+  const age = phase === 'starting' || phase === 'running' || phase === 'finishing' ? heartbeatAgeS(p, now) : null
+  const stale = isStale(age)
+  const live = phase === 'starting' || phase === 'running'
+  return (
+    <div className={`phase phase-${phase}`} data-testid={`phase-${side}`} data-phase={phase}>
+      <div className="phase-label">
+        <span className={'dot' + (live ? ' pulse' : '')} data-testid={`pulse-${side}`} />
+        <b className="disp">{label}</b>
+      </div>
+      {detail && (
+        <div className="last-action mono" data-testid={`last-action-${side}`}>
+          {detail}
+        </div>
+      )}
+      {age !== null && (
+        <div className={'heartbeat small' + (stale ? ' stale' : ' dim')} data-testid={`heartbeat-${side}`} data-stale={stale}>
+          {heartbeatText(age)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Fighter({side, name, match, maxTurns, hit, ko, now}) {
   const v = kpiView(match, side)
   const label = side === 'red' ? 'Red corner' : 'Blue corner'
   const res = match?.results?.[side]
@@ -50,7 +78,7 @@ function Fighter({side, name, match, maxTurns, hit, ko}) {
           <span>Cost</span>
         </div>
       </div>
-      {match?.status === 'running' && <div className="last-action mono">{v.lastAction || ' '}</div>}
+      <PhaseIndicator match={match} side={side} now={now} />
       {res?.kpis && (
         <div className="small dim" style={{marginTop: 6}}>
           Check:{' '}
@@ -162,6 +190,8 @@ export default function Match({id, initialFilter}) {
   }, [initialFilter])
   const [hit, setHit] = useState({red: false, blue: false})
   const lastTurns = useRef({red: 0, blue: 0})
+  const live = !!match && !TERMINAL.includes(match.status)
+  const now = useNow(live)
   const models = useAsync(() => api.models(), [])
   const task = useAsync(() => (match?.task_id ? api.task(match.task_id) : Promise.resolve(null)), [match?.task_id])
 
@@ -216,6 +246,9 @@ export default function Match({id, initialFilter}) {
   }
   const complete = match.status === 'complete' && match.verdict
   const winner = complete ? match.verdict.winner : null
+  // Whole-match timer: ticks while live, freezes at completed_at once terminal (falls back to now if absent).
+  const endMs = !live && Date.parse(match.completed_at) ? Date.parse(match.completed_at) : now
+  const elapsed = fmtElapsed(match.created_at, endMs)
 
   return (
     <div>
@@ -228,17 +261,25 @@ export default function Match({id, initialFilter}) {
           <div className="col small dim">
             Judge: {nameOf(null, match.judge?.model_key)} ({match.judge?.mode})
           </div>
+          <div className="elapsed mono small" data-testid="elapsed" title="Time since the match was created">
+            {elapsed && <>&#9201; {elapsed}</>}
+          </div>
           <div>
             <StatusTag status={match.status} />
           </div>
         </div>
+        {live && (
+          <div className="indet" data-testid="indeterminate-bar" role="progressbar" aria-label="Match in progress">
+            <i />
+          </div>
+        )}
       </div>
       <ErrorNote error={error} />
 
       <div className="fighters">
-        <Fighter side="red" name={nameOf('red')} match={match} maxTurns={maxTurns} hit={hit.red} ko={winner === 'blue'} />
+        <Fighter side="red" name={nameOf('red')} match={match} maxTurns={maxTurns} hit={hit.red} ko={winner === 'blue'} now={now} />
         <div className="vs">VS</div>
-        <Fighter side="blue" name={nameOf('blue')} match={match} maxTurns={maxTurns} hit={hit.blue} ko={winner === 'red'} />
+        <Fighter side="blue" name={nameOf('blue')} match={match} maxTurns={maxTurns} hit={hit.blue} ko={winner === 'red'} now={now} />
       </div>
 
       {match.status === 'queued' && (

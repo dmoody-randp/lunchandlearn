@@ -88,3 +88,16 @@ tr.click{cursor:pointer}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .feed .t{color:var(--dim)}
 .feed{height:320px}
+/* --- B9: match progress UX --- */
+.phase{margin-top:10px;text-align:left;border-top:1px dashed var(--line);padding-top:8px}
+.phase-label{display:flex;align-items:center;gap:8px;font-size:14px;letter-spacing:.06em}
+.phase .dot{width:10px;height:10px;border-radius:50%;background:var(--dim);flex:none}
+.phase-running .dot{background:var(--green)}
+.phase-starting .dot,.phase-queued .dot,.phase-judging .dot{background:var(--amber)}
+.phase .last-action{margin-top:6px}
+.heartbeat{margin-top:4px}
+.heartbeat.stale{color:var(--amber)}
+.elapsed{white-space:nowrap}
+.indet{position:relative;height:4px;margin-top:12px;background:#0a0c0f;border:1px solid var(--line);overflow:hidden}
+.indet i{position:absolute;top:0;bottom:0;width:30%;background:linear-gradient(90deg,transparent,var(--amber),transparent);animation:indet 1.4s ease-in-out infinite}
+@keyframes indet{from{left:-30%}to{left:100%}}

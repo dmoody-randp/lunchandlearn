@@ -141,7 +141,15 @@ def test_artifact_layout_and_result_schema(run, cfg):
     assert [e["type"] for e in events] == ["model", "tool_call", "tool_result", "model"]
     assert all("t" in e for e in events)
     progress = storage.json(base + "progress.json")
-    assert set(progress) == {"turns", "tool_calls", "tokens", "last_action", "updated_at"}
+    assert set(progress) == {
+        "phase",
+        "started_at",
+        "turns",
+        "tool_calls",
+        "tokens",
+        "last_action",
+        "updated_at",
+    }
     assert progress["turns"] == 2 and progress["tool_calls"] == 1
 
 

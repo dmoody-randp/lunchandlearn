@@ -20,6 +20,11 @@ STATUS_TURN_LIMIT = "turn_limit"
 STATUS_TIMEOUT = "timeout"
 STATUS_TOKEN_LIMIT = "token_limit"
 
+# progress.json "phase": the UI shows "starting container" / "agent running" / done from this.
+PHASE_STARTING = "starting"
+PHASE_RUNNING = "running"
+PHASE_DONE = "done"
+
 
 def utcnow() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -101,7 +106,9 @@ class RunState:
         self.input_tokens = 0
         self.output_tokens = 0
         self.limit_status: str | None = None
-        self.last_action = "starting"
+        self.last_action = "Starting harness"
+        self.phase = PHASE_STARTING
+        self.started_at = utcnow()
         self.final_answer = ""
         self.transcript: list[dict] = []
         self.done = False
@@ -153,6 +160,16 @@ class RunState:
             if not self.done:
                 self.set_limit(STATUS_TIMEOUT)
 
+    def set_phase(self, phase: str, action: str | None = None) -> None:
+        with self._lock:
+            self.phase = phase
+            if action is not None:
+                self.last_action = action
+
+    def set_action(self, action: str) -> None:
+        with self._lock:
+            self.last_action = action
+
     # ---- counters ------------------------------------------------------
     def add_usage(self, input_tokens: int, output_tokens: int) -> None:
         with self._lock:
@@ -188,6 +205,8 @@ class RunState:
     def progress(self) -> dict:
         with self._lock:
             return {
+                "phase": self.phase,
+                "started_at": self.started_at,
                 "turns": self.turns,
                 "tool_calls": self.tool_calls,
                 "tokens": self.total_tokens,
