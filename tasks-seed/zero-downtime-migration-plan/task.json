@@ -1,0 +1,21 @@
+{
+  "task_id": "t-seed0006",
+  "name": "Plan a zero-downtime column split migration",
+  "type": "agentic",
+  "difficulty": "hard",
+  "prompt": "The folder `migration/` in the workspace describes a PostgreSQL production system, a schema change and its constraints. Read it all and write `plan.md`: a step-by-step zero-downtime migration plan to replace `orders.customer_name` with `first_name` and `last_name`. For each phase give the goal, concrete steps (include example SQL where useful), the verification you will run, the rollback procedure and the owner/role. Also cover: backfill strategy for 120M rows, handling of the three non-changing consumers (`fulfilment-worker`, `analytics-etl`, `support-console`), lock and replication-lag safeguards, a timeline that fits the 6-week limit, and a risk register. Put the complete text of `plan.md` in your final message as well.",
+  "tools": [
+    "files",
+    "shell"
+  ],
+  "check_command": null,
+  "rubric": "Judge as a senior DBA would. A strong plan uses expand/contract: (1) add NULLable first_name/last_name with a fast metadata-only ALTER guarded by lock_timeout (no ACCESS EXCLUSIVE held long); (2) deploy dual-write in order-api (and any other writer) or a trigger that keeps customer_name and new columns in sync, including support-console writers if any (it only reads); (3) batched, throttled, resumable backfill (e.g. keyset batches of ~5-10k rows, sleep, monitor replica lag < 30 s and lock waits, run off-peak, avoid one giant UPDATE, mind bloat/vacuum); (4) verification via row-count/consistency queries before flipping reads; (5) switch reads to new columns; (6) add NOT NULL safely (CHECK ... NOT VALID then VALIDATE, then SET NOT NULL) and CREATE INDEX CONCURRENTLY if needed; (7) contract step: customer_name must stay readable for support-console for ~3 months (e.g. keep it, populated via trigger or a generated/compat view) so the destructive DROP is deferred and explicitly gated; coordinate analytics-etl `SELECT *` (explicit column list / warehouse schema change first). Must implement the specified split rule incl. single-token and trimming edge cases. Every phase needs a rollback, and the timeline must fit 6 weeks with the team size. Penalise: plans needing downtime or long locks, one-shot UPDATE of 120M rows, ignoring support-console or analytics-etl, dropping customer_name early, missing rollback/verification, vague hand-waving without SQL, and contradictions with the stated constraints.",
+  "workspace_s3_key": "tasks/t-seed0006/workspace.zip",
+  "limits": {
+    "max_turns": 20,
+    "timeout_s": 600,
+    "max_tokens": 120000
+  },
+  "created_at": "2026-12-16T00:00:00Z",
+  "created_by": "seed"
+}

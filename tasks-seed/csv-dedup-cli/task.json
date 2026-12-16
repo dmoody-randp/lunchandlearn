@@ -1,0 +1,22 @@
+{
+  "task_id": "t-seed0002",
+  "name": "Implement a CSV de-dup CLI to spec",
+  "type": "coding",
+  "difficulty": "medium",
+  "prompt": "Implement `csvdedup.py` in the workspace exactly as described in `SPEC.md` (a stub with `dedupe()` and `main()` is provided). The tests in `tests/` exercise both the Python API and the command line. Make `pytest -q` pass without modifying the tests, using only the Python standard library. Finish with a brief summary of your design and any edge cases you handled.",
+  "tools": [
+    "files",
+    "shell",
+    "python"
+  ],
+  "check_command": "pytest -q",
+  "rubric": "Primary: tests pass (stdlib only). Then judge fidelity to SPEC.md: correct multi-key comparison, whitespace stripping, optional case-insensitivity, keep first/last while preserving input order, header handling, stdout vs --output, summary on stderr only, exit status 2 with nothing on stdout for errors. Prefer clean, readable, idiomatic code (csv module, argparse) with sensible error messages. Penalise hard-coding of test data.",
+  "workspace_s3_key": "tasks/t-seed0002/workspace.zip",
+  "limits": {
+    "max_turns": 30,
+    "timeout_s": 900,
+    "max_tokens": 150000
+  },
+  "created_at": "2026-12-16T00:00:00Z",
+  "created_by": "seed"
+}

@@ -1,0 +1,22 @@
+{
+  "task_id": "t-seed0001",
+  "name": "Fix the off-by-one pagination bug",
+  "type": "coding",
+  "difficulty": "easy",
+  "prompt": "The workspace contains `pager.py`, a small pagination helper, and a pytest suite in `tests/`. Several tests fail: pages come back shifted and the page count is wrong when items don't divide evenly. Find and fix the bugs in `pager.py` so that `pytest -q` passes. Do not modify the tests. When finished, reply with a short explanation of the root causes and what you changed.",
+  "tools": [
+    "files",
+    "shell",
+    "python"
+  ],
+  "check_command": "pytest -q",
+  "rubric": "Primary: the test suite passes without modifying tests. Look for a minimal, correct fix of BOTH defects (1-based page offset `(page-1)*page_size`, and ceiling division in `total_pages`). Reward a clear, accurate explanation of the root causes; penalise unrelated rewrites, edits to the tests, or special-casing test inputs.",
+  "workspace_s3_key": "tasks/t-seed0001/workspace.zip",
+  "limits": {
+    "max_turns": 20,
+    "timeout_s": 600,
+    "max_tokens": 120000
+  },
+  "created_at": "2026-12-16T00:00:00Z",
+  "created_by": "seed"
+}

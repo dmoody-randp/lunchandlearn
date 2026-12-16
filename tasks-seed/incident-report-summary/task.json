@@ -1,0 +1,21 @@
+{
+  "task_id": "t-seed0005",
+  "name": "Summarise a production incident for executives",
+  "type": "agentic",
+  "difficulty": "medium",
+  "prompt": "The folder `incident/` in the workspace holds raw material from a production incident: an alert export, a Slack channel export and a change log. Read all of it and write `summary.md` in the workspace containing: (1) an executive summary of at most 120 words for non-technical leadership, (2) a UTC timeline of the key events, (3) the root cause and any contributing factors, (4) customer and business impact with numbers, (5) what went well / what went badly in the response, and (6) prioritised follow-up actions. Where sources disagree, say so and explain which you trust. Include the complete text of `summary.md` in your final message as well.",
+  "tools": [
+    "files",
+    "shell"
+  ],
+  "check_command": null,
+  "rubric": "Judge the summary against these facts. ROOT CAUSE: the ledger-reconcile cron was moved to 13:40 UTC by CHG-5521 (timezone mistake, peer review skipped); it held long table locks on payments_ledger, saturating the checkout DB pool. RED HERRINGS the writer must not blame: the checkout-api v2.41.0 canary (rolled back at 14:26 without effect; costing ~25 min). CONTRIBUTING: payments-gw retried aggressively without backoff (retry storm, 312 double-authorised customers); runbook ignored cron/config changes. TIMELINE CONFLICT: monitoring shows first alert 13:47 and critical page 13:55, whereas the Slack channel starts at 14:02 and the status page window is 14:20-15:12; a strong answer states the incident really began ~13:40-13:47 and notes the gap. IMPACT: ~18,400 attempts, ~7,900 failed (43%), ~5,200 lost orders (~$330k at $64 basket), 312 double-auths, 640+ tickets. Resolved 15:12 (job killed 14:52-14:55). Score highly for: accuracy (no invented facts), executive summary <= 120 words and jargon-free, correct handling of conflicts, concrete prioritised actions with owners or categories (fix cron TZ + lint, backoff/jitter/budget, batch locks, lock-wait alerting, notify 312 customers, update runbook), and clear structure. Penalise missing sections, hallucinated numbers, blaming the deploy, or ignoring the timeline discrepancy.",
+  "workspace_s3_key": "tasks/t-seed0005/workspace.zip",
+  "limits": {
+    "max_turns": 20,
+    "timeout_s": 600,
+    "max_tokens": 120000
+  },
+  "created_at": "2026-12-16T00:00:00Z",
+  "created_by": "seed"
+}
