@@ -1,0 +1,198 @@
+{
+  "Comment": "LLM Arena match workflow (SPEC section 6). Input: {\"match_id\": \"...\"}",
+  "StartAt": "PrepareMatch",
+  "States": {
+    "PrepareMatch": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${prepare_match_arn}",
+        "Payload": {
+          "match_id.$": "$.match_id",
+          "execution_arn.$": "$$.Execution.Id"
+        }
+      },
+      "ResultSelector": {"match_id.$": "$.Payload.match_id", "task.$": "$.Payload.task", "red.$": "$.Payload.red", "blue.$": "$.Payload.blue", "judge.$": "$.Payload.judge", "subnets.$": "$.Payload.subnets", "sg.$": "$.Payload.sg"},
+      "ResultPath": "$.prepare",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "Finalize"}],
+      "Next": "Contestants"
+    },
+    "Contestants": {
+      "Type": "Parallel",
+      "ResultPath": "$.contestants",
+      "Branches": [
+        {
+          "StartAt": "RunRed",
+          "States": {
+            "RunRed": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::ecs:runTask.sync",
+              "TimeoutSeconds": ${contestant_timeout_seconds},
+              "Parameters": {
+                "Cluster": "${cluster_arn}",
+                "TaskDefinition": "${task_family}",
+                "LaunchType": "FARGATE",
+                "NetworkConfiguration": {
+                  "AwsvpcConfiguration": {
+                    "Subnets.$": "$.prepare.subnets",
+                    "SecurityGroups.$": "States.Array($.prepare.sg)",
+                    "AssignPublicIp": "ENABLED"
+                  }
+                },
+                "Overrides": {
+                  "ContainerOverrides": [
+                    {
+                      "Name": "contestant",
+                      "Environment": [
+                        {"Name": "MATCH_ID", "Value.$": "$.match_id"},
+                        {"Name": "SIDE", "Value": "red"},
+                        {"Name": "MODEL_KEY", "Value.$": "$.prepare.red.model_key"},
+                        {"Name": "BEDROCK_ID", "Value.$": "$.prepare.red.bedrock_id"},
+                        {"Name": "TASK_ID", "Value.$": "$.prepare.task.task_id"},
+                        {"Name": "ARTIFACTS_BUCKET", "Value": "${artifacts_bucket}"},
+                        {"Name": "TASKS_TABLE", "Value": "${tasks_table}"}
+                      ]
+                    }
+                  ]
+                }
+              },
+              "ResultPath": null,
+              "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": null, "Next": "RedFailed"}],
+              "Next": "RedDone"
+            },
+            "RedDone": {"Type": "Pass", "Result": {"side": "red", "failed": false}, "End": true},
+            "RedFailed": {"Type": "Pass", "Result": {"side": "red", "failed": true}, "End": true}
+          }
+        },
+        {
+          "StartAt": "RunBlue",
+          "States": {
+            "RunBlue": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::ecs:runTask.sync",
+              "TimeoutSeconds": ${contestant_timeout_seconds},
+              "Parameters": {
+                "Cluster": "${cluster_arn}",
+                "TaskDefinition": "${task_family}",
+                "LaunchType": "FARGATE",
+                "NetworkConfiguration": {
+                  "AwsvpcConfiguration": {
+                    "Subnets.$": "$.prepare.subnets",
+                    "SecurityGroups.$": "States.Array($.prepare.sg)",
+                    "AssignPublicIp": "ENABLED"
+                  }
+                },
+                "Overrides": {
+                  "ContainerOverrides": [
+                    {
+                      "Name": "contestant",
+                      "Environment": [
+                        {"Name": "MATCH_ID", "Value.$": "$.match_id"},
+                        {"Name": "SIDE", "Value": "blue"},
+                        {"Name": "MODEL_KEY", "Value.$": "$.prepare.blue.model_key"},
+                        {"Name": "BEDROCK_ID", "Value.$": "$.prepare.blue.bedrock_id"},
+                        {"Name": "TASK_ID", "Value.$": "$.prepare.task.task_id"},
+                        {"Name": "ARTIFACTS_BUCKET", "Value": "${artifacts_bucket}"},
+                        {"Name": "TASKS_TABLE", "Value": "${tasks_table}"}
+                      ]
+                    }
+                  ]
+                }
+              },
+              "ResultPath": null,
+              "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": null, "Next": "BlueFailed"}],
+              "Next": "BlueDone"
+            },
+            "BlueDone": {"Type": "Pass", "Result": {"side": "blue", "failed": false}, "End": true},
+            "BlueFailed": {"Type": "Pass", "Result": {"side": "blue", "failed": true}, "End": true}
+          }
+        }
+      ],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "Finalize"}],
+      "Next": "CollectKpis"
+    },
+    "CollectKpis": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${collect_kpis_arn}",
+        "Payload": {
+          "match_id.$": "$.match_id",
+          "red.$": "$.prepare.red",
+          "blue.$": "$.prepare.blue",
+          "contestants.$": "$.contestants"
+        }
+      },
+      "ResultSelector": {"results.$": "$.Payload.results"},
+      "ResultPath": "$.collected",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "Finalize"}],
+      "Next": "Judge"
+    },
+    "Judge": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${judge_arn}",
+        "Payload": {
+          "match_id.$": "$.match_id",
+          "task.$": "$.prepare.task",
+          "judge.$": "$.prepare.judge",
+          "results.$": "$.collected.results"
+        }
+      },
+      "ResultSelector": {"verdict.$": "$.Payload"},
+      "ResultPath": "$.judged",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "Finalize"}],
+      "Next": "UpdateElo"
+    },
+    "UpdateElo": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${update_elo_arn}",
+        "Payload": {
+          "match_id.$": "$.match_id",
+          "red_model_key.$": "$.prepare.red.model_key",
+          "blue_model_key.$": "$.prepare.blue.model_key",
+          "verdict.$": "$.judged.verdict"
+        }
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "Finalize"}],
+      "Next": "Finalize"
+    },
+    "Finalize": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${finalize_arn}",
+        "Payload.$": "$"
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "MarkFailedDirect"}],
+      "End": true
+    },
+    "MarkFailedDirect": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${matches_table}",
+        "Key": {"match_id": {"S.$": "$.match_id"}},
+        "UpdateExpression": "SET #s = :s, #e = :e, completed_at = :c",
+        "ConditionExpression": "attribute_exists(match_id)",
+        "ExpressionAttributeNames": {"#s": "status", "#e": "error"},
+        "ExpressionAttributeValues": {
+          ":s": {"S": "failed"},
+          ":e": {"S.$": "States.Format('Finalize failed: {}', $.error.Error)"},
+          ":c": {"S.$": "$$.State.EnteredTime"}
+        }
+      },
+      "End": true
+    }
+  }
+}
