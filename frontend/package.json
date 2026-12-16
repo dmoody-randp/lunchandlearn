@@ -1,0 +1,25 @@
+{
+  "name": "llm-arena-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:mock": "VITE_MOCK=1 vite",
+    "build": "vite build --base=./",
+    "build:mock": "VITE_MOCK=1 vite build --base=./",
+    "test": "vitest run",
+    "build:prod": "vite build --base=./ && node scripts/assert-not-mock.mjs dist",
+    "check:not-mock": "node scripts/assert-not-mock.mjs dist"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "jsdom": "^25.0.1",
+    "vite": "^5.4.0",
+    "vitest": "^2.1.0"
+  }
+}
