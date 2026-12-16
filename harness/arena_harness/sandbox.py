@@ -20,6 +20,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -32,6 +33,23 @@ POST_KILL_DRAIN_S = 2.0
 
 _ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER")
 _SECRET_ENV_PREFIXES = ("AWS_", "ECS_")
+
+
+# Process groups of tool calls currently running, so a SIGTERM (ECS StopTask, 30 s grace) can kill them
+# instead of waiting up to CALL_TIMEOUT_S for a worker thread blocked in communicate().
+_ACTIVE_PGIDS: set[int] = set()
+_ACTIVE_LOCK = threading.Lock()
+
+
+def kill_active_processes() -> None:
+    """SIGKILL every process group started by run_subprocess that is still running."""
+    with _ACTIVE_LOCK:
+        pgids = list(_ACTIVE_PGIDS)
+    for pgid in pgids:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 class ToolError(Exception):
@@ -87,6 +105,8 @@ def run_subprocess(
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
+    with _ACTIVE_LOCK:
+        _ACTIVE_PGIDS.add(proc.pid)
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -107,6 +127,9 @@ def run_subprocess(
         if isinstance(text, bytes):
             text = text.decode("utf-8", errors="replace")
         raise ToolError(f"timed out after {timeout:g}s; partial output:\n{truncate(text, max_output)}") from None
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE_PGIDS.discard(proc.pid)
     return proc.returncode, truncate(out.decode("utf-8", errors="replace"), max_output)
 
 

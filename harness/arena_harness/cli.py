@@ -12,6 +12,7 @@ from pathlib import Path
 from .hardening import harden_process
 from .models import CATALOG
 from .runner import MAX_OUTPUT_TOKENS_PER_RESPONSE, run_contestant
+from .sandbox import kill_active_processes
 from .stub_model import StubModel, load_script
 from .task_io import (
     Config,
@@ -28,6 +29,8 @@ class Terminated(SystemExit):
 
 
 def _on_sigterm(signum, frame):  # noqa: ARG001
+    # Unblock any tool thread stuck in a long shell call so shutdown (and result.json) fits in the 30 s stop grace.
+    kill_active_processes()
     raise Terminated("terminated by SIGTERM")
 
 

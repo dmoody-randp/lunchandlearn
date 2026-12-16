@@ -129,8 +129,8 @@ resource "aws_lambda_function" "authorizer" {
   source_code_hash = data.archive_file.auth.output_base64sha256
   # 128 MB cold-started in >5 s (boto3 import + Secrets Manager call) and timed out on the
   # first authorizer call in B8 smoke testing; 512 MB gives enough CPU for a ~1 s cold start.
-  timeout          = 10
-  memory_size      = 512
+  timeout     = 10
+  memory_size = 512
 
   environment {
     variables = {

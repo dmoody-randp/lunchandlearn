@@ -141,10 +141,15 @@ def main() -> int:
     check(s == 200 and one.get("task_id") == (seed_ids[0] if seed_ids else None), "GET /api/tasks/{id}")
 
     # 5. create a cheap task (also exercises the workspace zip path) and run a real match
-    s, task = jhttp("POST", base + "/api/tasks", TASK, session=session)
-    check(s == 201 and task.get("task_id"), "POST /api/tasks creates the smoke task", f"status={s}")
-    if s != 201:
-        return 1
+    existing = [t for t in tasks if t.get("name") == TASK["name"] and t.get("created_by") != "seed"]
+    if existing:
+        task = existing[0]
+        print(f"reusing smoke task {task['task_id']} (created by a previous run)")
+    else:
+        s, task = jhttp("POST", base + "/api/tasks", TASK, session=session)
+        check(s == 201 and task.get("task_id"), "POST /api/tasks creates the smoke task", f"status={s}")
+        if s != 201:
+            return 1
     tid = task["task_id"]
     s, match = jhttp("POST", base + "/api/matches", {
         "task_id": tid, "red": args.red, "blue": args.blue,

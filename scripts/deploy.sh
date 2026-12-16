@@ -50,7 +50,7 @@ terraform version | head -1
 
 tf_stack() {
   local stack="$1"
-  log "terraform ${TF_PLAN_ONLY:+plan}${TF_PLAN_ONLY:-apply}: infra/${stack}"
+  log "terraform $([ -n "${TF_PLAN_ONLY:-}" ] && echo plan || echo apply): infra/${stack}"
   pushd "infra/${stack}" >/dev/null
   terraform init -input=false -reconfigure \
     -backend-config="bucket=llm-arena-tfstate-${ACCT}" \

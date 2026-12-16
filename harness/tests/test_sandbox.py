@@ -155,3 +155,26 @@ def test_tool_not_listed_on_task_is_unavailable(run):
     result, _ = run(make_task(**task), [tool_turn("run_shell", command="touch pwned"), {"text": "ok"}])
     assert result["kpis"]["tool_errors"] == 1
     assert result["kpis"]["files_changed"] == 0
+
+
+def test_kill_active_processes_unblocks_a_long_running_tool_call(tmp_path):
+    """SIGTERM handler support: a worker thread blocked in a 60 s shell call returns promptly once killed."""
+    import threading
+    import time
+
+    from arena_harness.sandbox import kill_active_processes, run_subprocess
+
+    outcome = {}
+
+    def worker():
+        outcome["result"] = run_subprocess(["bash", "-c", "sleep 30"], tmp_path, timeout=60)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    time.sleep(0.5)
+    start = time.monotonic()
+    kill_active_processes()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert time.monotonic() - start < 5
+    assert outcome["result"][0] != 0
