@@ -9,14 +9,20 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import threading
 import time
 
 SECRET_ID = os.environ.get("SESSION_SECRET_ID", "llm-arena/session-hmac")
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 
+SECRET_CACHE_TTL_SECONDS = 300
+
+_B64URL_RE = re.compile(r"[A-Za-z0-9_-]*")
+
 _lock = threading.Lock()
 _cached_secret = None
+_cached_at = 0.0
 
 
 def _b64e(raw: bytes) -> str:
@@ -24,31 +30,49 @@ def _b64e(raw: bytes) -> str:
 
 
 def _b64d(text: str) -> bytes:
-    if not isinstance(text, str) or not text.isascii():
+    """Strict unpadded base64url decode: one valid encoding per byte string.
+
+    The stdlib decoder silently discards characters outside the alphabet and
+    accepts non-canonical trailing bits, so several different strings would
+    decode to the same bytes. Reject both.
+    """
+    if not isinstance(text, str) or not _B64URL_RE.fullmatch(text):
         raise ValueError("bad base64")
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    if _b64e(raw) != text:
+        raise ValueError("non-canonical base64")
+    return raw
 
 
 def get_secret(client=None) -> bytes:
-    """Return the HMAC secret, cached in memory for the container lifetime."""
-    global _cached_secret
-    with _lock:
-        if _cached_secret is None:
-            if client is None:
-                import boto3
+    """Return the HMAC secret, cached in memory for SECRET_CACHE_TTL_SECONDS.
 
-                client = boto3.client("secretsmanager")
-            value = client.get_secret_value(SecretId=SECRET_ID)["SecretString"]
-            if not value:
-                raise ValueError("empty session secret")
-            _cached_secret = value.encode("utf-8")
+    The TTL lets a rotated key be picked up by warm containers. An empty secret
+    raises ValueError and is never cached, so the next call retries.
+    """
+    global _cached_secret, _cached_at
+    with _lock:
+        now = time.monotonic()
+        if _cached_secret is not None and now - _cached_at < SECRET_CACHE_TTL_SECONDS:
+            return _cached_secret
+        if client is None:
+            import boto3
+
+            client = boto3.client("secretsmanager")
+        value = client.get_secret_value(SecretId=SECRET_ID)["SecretString"]
+        if not value:
+            _cached_secret = None
+            raise ValueError("empty session secret")
+        _cached_secret = value.encode("utf-8")
+        _cached_at = now
         return _cached_secret
 
 
 def clear_secret_cache() -> None:
-    global _cached_secret
+    global _cached_secret, _cached_at
     with _lock:
         _cached_secret = None
+        _cached_at = 0.0
 
 
 def _mac(secret: bytes, payload: bytes) -> bytes:

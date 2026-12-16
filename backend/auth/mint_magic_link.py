@@ -10,7 +10,11 @@ import hashlib
 import secrets
 import time
 
-TABLE_NAME = "llm-arena-auth-tokens"
+import schema
+
+TABLE_NAME = schema.TABLE_NAME
+TTL_HOURS_RANGE = (1, 720)
+MAX_USES_RANGE = (1, 1000)
 
 
 def mint(
@@ -27,14 +31,27 @@ def mint(
     client.put_item(
         TableName=table,
         Item={
-            "token_hash": {"S": token_hash},
-            "expires_at_epoch": {"N": str(now + int(ttl_hours * 3600))},
-            "uses_left": {"N": str(max_uses)},
-            "created_at_epoch": {"N": str(now)},
+            schema.TOKEN_HASH: {"S": token_hash},
+            schema.EXPIRES_AT: {"N": str(now + int(ttl_hours * 3600))},
+            schema.USES_LEFT: {"N": str(max_uses)},
+            schema.CREATED_AT: {"N": str(now)},
         },
-        ConditionExpression="attribute_not_exists(token_hash)",
+        ConditionExpression=f"attribute_not_exists({schema.TOKEN_HASH})",
     )
     return f"{base_url.rstrip('/')}/#/magic?token={token}"
+
+
+def _bounded(kind, lo, hi):
+    def parse(text: str):
+        try:
+            value = kind(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"invalid {kind.__name__} value: {text!r}") from None
+        if not lo <= value <= hi:  # also rejects NaN
+            raise argparse.ArgumentTypeError(f"must be between {lo} and {hi}, got {text}")
+        return value
+
+    return parse
 
 
 def main(argv=None) -> int:
@@ -42,13 +59,21 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--base-url", required=True, help="web URL, e.g. https://dxxxx.cloudfront.net"
     )
-    parser.add_argument("--ttl-hours", type=float, default=72)
-    parser.add_argument("--max-uses", type=int, default=20)
+    parser.add_argument(
+        "--ttl-hours",
+        type=_bounded(float, *TTL_HOURS_RANGE),
+        default=72,
+        help="link lifetime in hours, %d..%d (default 72)" % TTL_HOURS_RANGE,
+    )
+    parser.add_argument(
+        "--max-uses",
+        type=_bounded(int, *MAX_USES_RANGE),
+        default=20,
+        help="redemptions allowed, %d..%d (default 20)" % MAX_USES_RANGE,
+    )
     parser.add_argument("--region", default="us-east-1")
     parser.add_argument("--table", default=TABLE_NAME)
     args = parser.parse_args(argv)
-    if args.ttl_hours <= 0 or args.max_uses <= 0:
-        parser.error("--ttl-hours and --max-uses must be positive")
 
     import boto3
 

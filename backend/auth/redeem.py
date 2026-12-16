@@ -7,9 +7,12 @@ import os
 import time
 from datetime import UTC, datetime
 
+import schema
 import session
 
-TABLE_NAME = os.environ.get("AUTH_TOKENS_TABLE", "llm-arena-auth-tokens")
+TABLE_NAME = os.environ.get("AUTH_TOKENS_TABLE", schema.TABLE_NAME)
+
+MAX_TOKEN_LEN = 256
 
 _ddb = None
 
@@ -18,8 +21,16 @@ def _client():
     global _ddb
     if _ddb is None:
         import boto3
+        from botocore.config import Config
 
-        _ddb = boto3.client("dynamodb")
+        # The decrement is not idempotent: a transparent SDK retry after an
+        # ambiguous failure could burn a second use. botocore's "max_attempts"
+        # counts retries on top of the first try (legacy mode), so also pin
+        # "total_max_attempts" to 1 to guarantee exactly one attempt.
+        _ddb = boto3.client(
+            "dynamodb",
+            config=Config(retries={"max_attempts": 1, "total_max_attempts": 1}),
+        )
     return _ddb
 
 
@@ -35,16 +46,32 @@ def _unauthorized() -> dict:
     return _resp(401, {"error": "invalid or expired link"})
 
 
+def _unavailable() -> dict:
+    return _resp(503, {"error": "temporarily unavailable"})
+
+
 def _parse_token(event: dict):
-    body = event.get("body")
-    if not body:
+    """Return the token string, or None if the request is malformed."""
+    try:
+        body = event.get("body")
+        if not body:
+            return None
+        if event.get("isBase64Encoded"):
+            body = base64.b64decode(body, validate=True).decode("utf-8")
+        parsed = json.loads(body)
+    except (ValueError, TypeError, AttributeError):
         return None
-    if event.get("isBase64Encoded"):
-        body = base64.b64decode(body).decode("utf-8")
-    token = json.loads(body).get("token")
-    if not isinstance(token, str) or not token or len(token) > 256:
+    if not isinstance(parsed, dict):
+        return None
+    token = parsed.get("token")
+    if not isinstance(token, str) or not token or len(token) > MAX_TOKEN_LEN:
         return None
     return token
+
+
+def _is_condition_failure(exc: Exception) -> bool:
+    code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+    return code == "ConditionalCheckFailedException"
 
 
 def handler(event, context=None):
@@ -58,11 +85,11 @@ def handler(event, context=None):
         now = int(time.time())
         _client().update_item(
             TableName=TABLE_NAME,
-            Key={"token_hash": {"S": token_hash}},
-            UpdateExpression="SET uses_left = uses_left - :one",
+            Key={schema.TOKEN_HASH: {"S": token_hash}},
+            UpdateExpression=f"SET {schema.USES_LEFT} = {schema.USES_LEFT} - :one",
             ConditionExpression=(
-                "attribute_exists(token_hash) AND uses_left > :zero "
-                "AND expires_at_epoch > :now"
+                f"attribute_exists({schema.TOKEN_HASH}) AND {schema.USES_LEFT} > :zero "
+                f"AND {schema.EXPIRES_AT} > :now"
             ),
             ExpressionAttributeValues={
                 ":one": {"N": "1"},
@@ -73,6 +100,10 @@ def handler(event, context=None):
         sess, exp = session.issue_session(token_hash, secret, now=now)
         expires_at = datetime.fromtimestamp(exp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         return _resp(200, {"session": sess, "expires_at": expires_at})
-    except Exception as exc:  # noqa: BLE001 - any failure -> same generic 401 (no oracle)
+    except Exception as exc:  # noqa: BLE001
+        if _is_condition_failure(exc):
+            # exhausted, expired and unknown tokens are indistinguishable (no oracle)
+            return _unauthorized()
+        # Throttle, DynamoDB/Secrets Manager outage, bug: not the caller's fault.
         print(json.dumps({"event": "redeem_failed", "error": type(exc).__name__}))
-        return _unauthorized()
+        return _unavailable()
