@@ -110,7 +110,46 @@ def test_conflict_retries_with_fresh_read():
     run(ddb, "red")
     assert ddb.transactions == 2
     assert rating(ddb, "ergo")["matches"] == 2
-    assert rating(ddb, "ergo")["elo"] > 1532
+    # fresh read: ergo 1532 vs opus 1500, red wins -> delta = 32 * (1 - 1 / (1 + 10 ** (-32 / 400))) = 14.5305
+    # (stored ratings are rounded to 4 decimals)
+    assert rating(ddb, "ergo")["elo"] == 1546.5305
+    assert rating(ddb, "opus-5-5")["elo"] == 1485.4695
+    assert float(ddb.tables["M"]["m-1"]["elo_delta"]["M"]["red"]["N"]) == 14.53
+
+
+class RacingDdb(FakeDdb):
+    """Another invocation commits ratings + elo_delta between this one's reads and its transaction."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.rating_writes = 0
+        self.raced = False
+
+    def transact_write_items(self, TransactItems):
+        if not self.raced:
+            self.raced = True
+            other = FakeDdb.transact_write_items  # the competing writer commits first
+            other(self, TransactItems)
+            self.rating_writes += 2
+            self.transactions -= 1  # only count this invocation's attempts below
+        before = {k: dict(v) for k, v in self.tables["R"].items()}
+        try:
+            super().transact_write_items(TransactItems)
+        except ClientError:
+            assert self.tables["R"] == before  # cancelled transaction wrote nothing
+            raise
+        self.rating_writes += 2
+
+
+def test_concurrent_writer_commits_elo_delta_first_stored_delta_returned_no_second_rating_write():
+    ddb = RacingDdb()
+    delta = run(ddb, "red")
+    assert delta == {"red": 16.0, "blue": -16.0}  # the stored delta of the winning writer
+    assert ddb.transactions == 1  # our transaction was cancelled; the retry short-circuited on elo_delta
+    assert ddb.rating_writes == 2  # exactly one pair of rating writes (the other writer's)
+    assert rating(ddb, "ergo")["matches"] == 1 and rating(ddb, "opus-5-5")["matches"] == 1
+    assert rating(ddb, "ergo")["elo"] == 1516.0 and rating(ddb, "opus-5-5")["elo"] == 1484.0
+    assert float(ddb.tables["M"]["m-1"]["elo_delta"]["M"]["blue"]["N"]) == -16.0
 
 
 def test_gives_up_after_max_attempts():

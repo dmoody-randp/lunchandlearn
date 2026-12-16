@@ -3,6 +3,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import pytest  # noqa: E402
+
 import blinding  # noqa: E402
 from models import MODELS  # noqa: E402
 
@@ -56,3 +58,14 @@ def test_scrub_is_case_insensitive_and_keeps_other_text():
 def test_scrub_handles_empty():
     assert blinding.scrub("") == ""
     assert blinding.scrub(None) == ""
+
+
+@pytest.mark.parametrize("term", ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5", "Nova Pro", "Nova 2 Lite", "ergo-1.0"])
+def test_vendor_stripped_display_terms_are_redacted(term):
+    for text in ("I am %s." % term, "(%s)" % term.lower(), "%s, %s" % (term.upper(), term), "x\n%s\ny" % term):
+        out = blinding.scrub(text)
+        assert term.lower() not in out.lower(), out
+        assert blinding.REDACTION in out
+    assert blinding.scrub("prefix %s suffix" % term) == "prefix [model] suffix"
+    # surrounded by identifier characters it is not a model mention and is left alone
+    assert blinding.scrub("x%sy" % term) == "x%sy" % term

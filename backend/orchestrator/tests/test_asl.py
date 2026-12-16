@@ -17,6 +17,7 @@ VARS = {
     "task_family": "llm-arena-contestant",
     "artifacts_bucket": "llm-arena-artifacts-123456789012",
     "tasks_table": "llm-arena-tasks",
+    "matches_table": "llm-arena-matches",
     "contestant_timeout_seconds": "1800",
 }
 
@@ -104,6 +105,33 @@ def test_overall_catch_goes_to_finalize_with_error(asl):
     assert fin["Parameters"]["Payload.$"] == "$"  # carries error (failure) or verdict/elo_delta (success)
 
 
+def test_finalize_failure_goes_to_mark_failed_direct(asl):
+    fin = asl["States"]["Finalize"]
+    assert fin["End"] is True
+    assert fin["Retry"][0]["MaxAttempts"] == 3
+    assert fin["Catch"] == [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "MarkFailedDirect"}]
+    assert list(fin).index("Retry") < list(fin).index("Catch")
+    direct = asl["States"]["MarkFailedDirect"]
+    assert direct["Type"] == "Task" and direct["End"] is True
+    assert "Next" not in direct and "Catch" not in direct
+    assert direct["Resource"] == "arn:aws:states:::dynamodb:updateItem"
+    p = direct["Parameters"]
+    assert p["TableName"] == VARS["matches_table"]
+    assert p["Key"] == {"match_id": {"S.$": "$.match_id"}}
+    assert p["UpdateExpression"] == "SET #s = :s, #e = :e, completed_at = :c"
+    assert p["ExpressionAttributeNames"] == {"#s": "status", "#e": "error"}
+    values = p["ExpressionAttributeValues"]
+    assert values[":s"] == {"S": "failed"}
+    assert values[":e"] == {"S.$": "States.Format('Finalize failed: {}', $.error.Error)"}
+    assert values[":c"] == {"S.$": "$$.State.EnteredTime"}
+
+
+def test_only_finalize_can_reach_mark_failed_direct(asl):
+    sources = [n for n, st in asl["States"].items()
+               if st.get("Next") == "MarkFailedDirect" or any(c["Next"] == "MarkFailedDirect" for c in st.get("Catch", []))]
+    assert sources == ["Finalize"]
+
+
 def test_lambda_tasks_reference_the_five_functions(asl):
     expected = {"PrepareMatch": "prepare_match_arn", "CollectKpis": "collect_kpis_arn", "Judge": "judge_arn",
                 "UpdateElo": "update_elo_arn", "Finalize": "finalize_arn"}
@@ -124,17 +152,41 @@ def test_json_paths_are_consistent_with_result_paths(asl):
     assert s["UpdateElo"]["OutputPath"] == "$.Payload"
 
 
+def _sfn_statements(sfn):
+    """{sid: set(actions)} for the named IAM statements of the state machine role policy."""
+    out = {}
+    for block in re.findall(r"statement \{(.*?)\n  \}", sfn, re.S):
+        sid = re.search(r'sid\s*= "(\w+)"', block)
+        if not sid:  # the unnamed assume-role statement
+            continue
+        actions = re.search(r"actions\s*=\s*\[(.*?)\]", block, re.S)
+        out[sid.group(1)] = (set(re.findall(r'"([^"]+)"', actions.group(1))), block)
+    return out
+
+
 def test_terraform_wiring():
     read = lambda n: open(os.path.join(INFRA, n)).read()  # noqa: E731
     versions, sfn, main, lam = read("versions.tf"), read("sfn.tf"), read("main.tf"), read("lambdas.tf")
     assert re.search(r'backend "s3" \{\}', versions)
     assert 'name     = "${var.prefix}-match"' in sfn
-    assert "iam:PassRole" in sfn and "ecs:RunTask" in sfn and "events:PutTargets" in sfn
-    assert "lambda:InvokeFunction" in sfn
+    stmts = _sfn_statements(sfn)
+    assert {sid: acts for sid, (acts, _) in stmts.items()} == {
+        "RunContestantTasks": {"ecs:RunTask"},
+        "ManageContestantTasks": {"ecs:StopTask", "ecs:DescribeTasks"},
+        "PassContestantRoles": {"iam:PassRole"},
+        "SyncEvents": {"events:PutTargets", "events:PutRule", "events:DescribeRule"},
+        "MarkMatchFailedDirect": {"dynamodb:UpdateItem"},
+        "InvokeMatchLambdas": {"lambda:InvokeFunction"},
+    }
+    # the state machine may only touch the matches table in DynamoDB
+    direct = stmts["MarkMatchFailedDirect"][1]
+    assert re.search(r"resources\s*=\s*\[local\.table_arn\.matches\]", direct)
+    assert sfn.count("dynamodb:") == 1 and "table_arn.ratings" not in sfn and "table_arn.tasks" not in sfn
+    assert 'actions = ["bedrock:InvokeModel"]' in lam and "bedrock:Converse" not in lam + sfn
     assert '"${var.prefix}-contestant-task"' in main and '"${var.prefix}-contestant-exec"' in main
     assert 'family                   = local.task_family' in main
     assert 'task_family      = "${var.prefix}-contestant"' in main
-    for fn in ("prepare-match", "collect-kpis", "judge", "update-elo", "finalize"):
-        assert '"${var.prefix}-%s"' % fn in lam
+    names = re.findall(r'name\s+= "\$\{var\.prefix\}-([a-z-]+)"\n\s+handler', lam)
+    assert names == ["prepare-match", "collect-kpis", "judge", "update-elo", "finalize"]
     tpl_vars = set(re.findall(r"^\s+(\w+)\s+= ", sfn.split("templatefile(")[1].split("})")[0], re.M))
     assert tpl_vars == set(VARS)

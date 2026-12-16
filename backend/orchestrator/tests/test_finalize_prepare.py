@@ -27,8 +27,10 @@ class FakeTable:
 class FakeSsm:
     def __init__(self, subnets="subnet-a,subnet-b", sg="sg-1"):
         self.values = {"/llm-arena/subnet_ids": subnets, "/llm-arena/contestant_sg_id": sg}
+        self.calls = 0
 
     def get_parameter(self, Name):
+        self.calls += 1
         return {"Parameter": {"Value": self.values[Name]}}
 
 
@@ -91,3 +93,33 @@ def test_prepare_match_defaults_judge_and_rejects_missing():
         prepare_match.prepare("m-1", None, matches, FakeTable(), FakeSsm())
     with pytest.raises(ValueError):
         prepare_match.prepare("m-1", None, matches, tasks, FakeSsm(subnets="", sg="sg-1"))
+
+
+def _match(red="ergo", blue="nova-pro", judge=None):
+    item = {"match_id": "m-1", "task_id": "t-1", "red": {"model_key": red}, "blue": {"model_key": blue}}
+    if judge is not None:
+        item["judge"] = judge
+    return FakeTable({"m-1": item}), FakeTable({"t-1": {"task_id": "t-1"}})
+
+
+@pytest.mark.parametrize("red,blue,judge,needle", [
+    ("gpt-9", "nova-pro", None, "unknown model_key: 'gpt-9'"),
+    ("ergo", "nope", None, "unknown model_key: 'nope'"),
+    ("ergo", "nova-pro", {"model_key": "gemini"}, "unknown model_key: 'gemini'"),
+    ("ergo", "nova-pro", {"model_key": "opus-5-5", "mode": "triple"}, "invalid judge mode: 'triple'"),
+    (["ergo"], "nova-pro", None, "invalid red model_key"),
+    ("ergo", "nova-pro", {"model_key": 7}, "invalid judge model_key"),
+])
+def test_prepare_match_rejects_bad_config_before_marking_running(red, blue, judge, needle):
+    matches, tasks = _match(red, blue, judge)
+    ssm = FakeSsm()
+    with pytest.raises(ValueError, match=needle.replace("[", r"\[").replace("'", ".")):
+        prepare_match.prepare("m-1", "arn:sfn:exec", matches, tasks, ssm)
+    assert matches.updates == []  # never marked running, so no runTask is reached
+    assert ssm.calls == 0
+
+
+def test_prepare_match_valid_config_still_marks_running_once():
+    matches, tasks = _match("ergo", "nova-pro", {"model_key": "haiku-5-5", "mode": "both_orders"})
+    prepare_match.prepare("m-1", None, matches, tasks, FakeSsm())
+    assert [u["ExpressionAttributeValues"] for u in matches.updates] == [{":s": "running"}]

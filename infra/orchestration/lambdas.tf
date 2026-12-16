@@ -1,4 +1,5 @@
-# Source packaging. The orchestrator zip also carries judge/elo.py (single source of Elo math).
+# Source packaging. Each zip is built from its own directory only: backend/orchestrator ships its own
+# copy of elo.py and models.py (identical to backend/judge's; a unit test enforces byte identity).
 data "archive_file" "orchestrator" {
   type        = "zip"
   output_path = "${path.module}/build/orchestrator.zip"
@@ -137,6 +138,13 @@ data "aws_iam_policy_document" "prepare_match" {
 
 # --- collect_kpis: read result.json, store results on the match.
 data "aws_iam_policy_document" "collect_kpis" {
+  # Without s3:ListBucket a missing key returns 403 AccessDenied instead of 404 NoSuchKey, which the
+  # code now (deliberately) treats as a hard error. The s3:prefix condition key is not sent on GetObject,
+  # so this grant cannot be narrowed by prefix.
+  statement {
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${local.artifacts_bucket}"]
+  }
   statement {
     actions   = ["s3:GetObject"]
     resources = ["arn:aws:s3:::${local.artifacts_bucket}/matches/*"]
@@ -147,8 +155,16 @@ data "aws_iam_policy_document" "collect_kpis" {
   }
 }
 
-# --- judge: read diffs, write verdict.json, invoke the judge model via Converse.
+# --- judge: read diffs, write verdict.json, invoke the judge model (the Bedrock Converse API is
+# authorized by bedrock:InvokeModel; there is no separate Converse IAM action).
 data "aws_iam_policy_document" "judge" {
+  # Without s3:ListBucket a missing key returns 403 AccessDenied instead of 404 NoSuchKey, which the
+  # code now (deliberately) treats as a hard error. The s3:prefix condition key is not sent on GetObject,
+  # so this grant cannot be narrowed by prefix.
+  statement {
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${local.artifacts_bucket}"]
+  }
   statement {
     actions   = ["s3:GetObject"]
     resources = ["arn:aws:s3:::${local.artifacts_bucket}/matches/*"]
@@ -158,7 +174,7 @@ data "aws_iam_policy_document" "judge" {
     resources = ["arn:aws:s3:::${local.artifacts_bucket}/matches/*/verdict.json"]
   }
   statement {
-    actions = ["bedrock:InvokeModel", "bedrock:Converse"]
+    actions = ["bedrock:InvokeModel"]
     resources = [
       "arn:aws:bedrock:*:${local.account_id}:inference-profile/*",
       "arn:aws:bedrock:*::foundation-model/*",

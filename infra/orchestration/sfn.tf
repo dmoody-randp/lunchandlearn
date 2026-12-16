@@ -54,6 +54,13 @@ data "aws_iam_policy_document" "sfn" {
     resources = ["arn:aws:events:${var.region}:${local.account_id}:rule/StepFunctionsGetEventsForECSTaskRule"]
   }
 
+  # MarkFailedDirect: last-resort failure marker used when the Finalize Lambda itself fails.
+  statement {
+    sid       = "MarkMatchFailedDirect"
+    actions   = ["dynamodb:UpdateItem"]
+    resources = [local.table_arn.matches]
+  }
+
   statement {
     sid       = "InvokeMatchLambdas"
     actions   = ["lambda:InvokeFunction"]
@@ -82,6 +89,7 @@ resource "aws_sfn_state_machine" "match" {
     task_family                = aws_ecs_task_definition.contestant.family
     artifacts_bucket           = local.artifacts_bucket
     tasks_table                = local.tasks_table
+    matches_table              = local.matches_table
     contestant_timeout_seconds = var.contestant_timeout_seconds
   })
 

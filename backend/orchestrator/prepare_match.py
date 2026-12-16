@@ -4,6 +4,7 @@ from orch_util import env, from_dynamo, log, matches_table, tasks_table
 
 SUBNETS_PARAM = "/llm-arena/subnet_ids"
 SG_PARAM = "/llm-arena/contestant_sg_id"
+JUDGE_MODES = ("single", "both_orders")
 
 
 def load_network(ssm):
@@ -25,11 +26,20 @@ def prepare(match_id, execution_arn, matches, tasks, ssm):
     if not task:
         raise ValueError("task not found: %s" % match["task_id"])
 
+    # Validate everything the contestants and judge depend on BEFORE the match is marked running,
+    # so a bad model key / judge mode fails fast, before any ECS task is started.
     red_key = match["red"]["model_key"]
     blue_key = match["blue"]["model_key"]
     judge = dict(match.get("judge") or {})
     judge.setdefault("model_key", DEFAULT_JUDGE)
     judge["mode"] = judge.get("mode") or "single"
+    for role, key in (("red", red_key), ("blue", blue_key), ("judge", judge["model_key"])):
+        if not isinstance(key, str):
+            raise ValueError("invalid %s model_key: %r" % (role, key))
+    red_id, blue_id = bedrock_id(red_key), bedrock_id(blue_key)
+    bedrock_id(judge["model_key"])
+    if judge["mode"] not in JUDGE_MODES:
+        raise ValueError("invalid judge mode: %r" % (judge["mode"],))
 
     subnets, sg = load_network(ssm)
 
@@ -46,8 +56,8 @@ def prepare(match_id, execution_arn, matches, tasks, ssm):
     return {
         "match_id": match_id,
         "task": task,
-        "red": {"model_key": red_key, "bedrock_id": bedrock_id(red_key)},
-        "blue": {"model_key": blue_key, "bedrock_id": bedrock_id(blue_key)},
+        "red": {"model_key": red_key, "bedrock_id": red_id},
+        "blue": {"model_key": blue_key, "bedrock_id": blue_id},
         "judge": judge,
         "subnets": subnets,
         "sg": sg,
