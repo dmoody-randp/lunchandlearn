@@ -15,4 +15,4 @@ The base image is `var.base_image` (default: the ECR Public mirror of `python:3.
   runs with the contestant task role. Mitigation: the bucket is deployer-only by IAM (public access blocked, no bucket policy for anyone else).
 * **Base image by mutable tag.** `var.base_image` is a tag, not a digest; a rebuild may pull a different base. Future work: pin the digest.
 * **Mutable ECR tag `latest`** is what Fargate runs; the `src-<hash>` tag on the same digest only records which source built it.
-* **The rubric is readable by contestants** (the image's contestant role can `GetItem` the full task item); see the root README's accepted-risk list.
+* **The rubric is readable by contestants** (the contestant task role can `GetItem` the full task item); see the root README's accepted-risk list.
