@@ -39,17 +39,20 @@ def test_bad_lines_are_counted_and_skipped():
         "A-1,0,5.00,",         # qty must be positive
         ",1,5.00,",            # empty sku
         "A-1,1,5.00,FREEBIE",  # unknown coupon
+        "A-1,1,-5.00,",        # negative price
         "OK-1,1,5.00,",
     ])
-    assert r["errors"] == 6
+    assert r["errors"] == 7
     assert [l["sku"] for l in r["lines"]] == ["OK-1"]
     assert r["total"] == 5.4
 
 
 def test_empty_input():
-    assert summarize_orders([]) == {
+    r = summarize_orders([])
+    assert r == {
         "lines": [], "subtotal": 0.0, "discount": 0.0, "tax": 0.0, "total": 0.0, "errors": 0,
     }
+    assert all(isinstance(r[k], float) for k in ("subtotal", "discount", "tax", "total"))
 
 
 def test_mixed_order_totals():

@@ -40,6 +40,17 @@ It is idempotent: the zip is deterministic (sorted entries, fixed timestamps, `_
 S3 key and item key are fixed, and an existing item's `created_at` is preserved. Needs `boto3` and credentials
 (except with `--dry-run`).
 
+## Trust model
+
+* **`check_command` is trusted shell.** It is executed as a shell command inside the harness container,
+  in the contestant's workspace. The repository controls every `task.json`, so only merge task definitions
+  you would be willing to run; never load `task.json` files from untrusted sources.
+* **`rubric` is the grading answer key.** It lives in the task item (DynamoDB) and describes what the judge
+  should look for. It must never be shown to contestants: the harness passes only `prompt` and `tools` to the
+  model. Do not copy rubric text into a workspace, a prompt, or any file that is zipped for contestants
+  (`solution/` is likewise never uploaded).
+* The loader never follows symlinks when zipping a workspace and refuses files resolving outside it.
+
 ## Tests
 
 ```bash
@@ -47,7 +58,7 @@ cd tasks-seed && python -m pytest -q
 ```
 
 Checks every `task.json` against §5, runs each coding task's `check_command` in a temp copy of the initial
-workspace (must fail) and again with `solution/` overlaid (must pass), and exercises the loader with a mocked boto3.
+workspace (must fail) and again with `solution/` overlaid (must pass), and exercises the loader (validation, duplicate ids, symlinks, idempotence) with a mocked boto3.
 
 ## Notes
 

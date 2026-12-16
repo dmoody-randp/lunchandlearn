@@ -65,6 +65,16 @@ def test_custom_max_attempts():
     assert sleeps == [0.5]
 
 
+def test_single_attempt_means_no_retry_and_no_sleep():
+    t = Script(TransientError("only"), "unused")
+    client, sleeps = make(t, max_attempts=1)
+    with pytest.raises(RetryExhausted) as info:
+        client.fetch("/x")
+    assert info.value.attempts == 1
+    assert t.calls == 1
+    assert sleeps == []
+
+
 def test_permanent_error_is_not_retried():
     t = Script(PermanentError("404"), "ok")
     client, sleeps = make(t)

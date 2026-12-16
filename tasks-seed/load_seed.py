@@ -39,13 +39,20 @@ LIMIT_KEYS = ("max_turns", "timeout_s", "max_tokens")
 
 
 def iter_files(root: Path):
-    """Yield workspace files (sorted, junk excluded) as paths relative to ``root``."""
+    """Yield workspace files (sorted, junk excluded) as paths relative to ``root``.
+
+    Symlinks are never followed or included, and every yielded file must resolve to a
+    location under ``root`` (a symlinked directory could otherwise smuggle in outside files).
+    """
+    resolved_root = root.resolve()
     for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root)
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             continue
+        rel = path.relative_to(root)
         if SKIP_DIRS & set(rel.parts) or path.suffix in SKIP_SUFFIXES:
             continue
+        if not path.resolve().is_relative_to(resolved_root):
+            raise ValueError(f"{path} resolves outside the workspace root {resolved_root}")
         yield rel
 
 
@@ -61,8 +68,13 @@ def build_zip(root: Path) -> bytes:
     return buf.getvalue()
 
 
-def validate_task(task: dict) -> list:
-    """Return a list of problems with a task document (SPEC §5); empty if valid."""
+def validate_task(task) -> list:
+    """Return a list of problems with a task document (SPEC §5); empty if valid.
+
+    Never raises on malformed documents: wrong types are reported as problems.
+    """
+    if not isinstance(task, dict):
+        return [f"task document must be a JSON object, got {type(task).__name__}"]
     problems = [f"missing field: {f}" for f in REQUIRED_FIELDS if f not in task]
     if problems:
         return problems
@@ -72,16 +84,17 @@ def validate_task(task: dict) -> list:
     if not (isinstance(tid, str) and len(tid) == 10 and tid.startswith("t-")
             and all(c in "0123456789abcdefghijklmnopqrstuvwxyz" for c in tid[2:])):
         problems.append(f"task_id must look like t-<8 chars>: {tid!r}")
-    if task["type"] not in TYPES:
+    if not (isinstance(task["type"], str) and task["type"] in TYPES):
         problems.append(f"bad type: {task['type']!r}")
-    if task["difficulty"] not in DIFFICULTIES:
+    if not (isinstance(task["difficulty"], str) and task["difficulty"] in DIFFICULTIES):
         problems.append(f"bad difficulty: {task['difficulty']!r}")
     for field in ("name", "prompt"):
         if not (isinstance(task[field], str) and task[field].strip()):
             problems.append(f"{field} must be a non-empty string")
     tools = task["tools"]
-    if not (isinstance(tools, list) and tools and set(tools) <= TOOLS):
-        problems.append(f"tools must be a non-empty subset of {sorted(TOOLS)}: {tools!r}")
+    if not (isinstance(tools, list) and tools
+            and all(isinstance(t, str) and t in TOOLS for t in tools)):
+        problems.append(f"tools must be a non-empty list drawn from {sorted(TOOLS)}: {tools!r}")
     if task["check_command"] is not None and not (
             isinstance(task["check_command"], str) and task["check_command"].strip()):
         problems.append("check_command must be null or a non-empty string")
@@ -91,7 +104,8 @@ def validate_task(task: dict) -> list:
         problems.append(f"workspace_s3_key must be tasks/{tid}/workspace.zip")
     limits = task["limits"]
     if not (isinstance(limits, dict) and set(limits) == set(LIMIT_KEYS)
-            and all(isinstance(limits[k], int) and limits[k] > 0 for k in LIMIT_KEYS)):
+            and all(isinstance(limits[k], int) and not isinstance(limits[k], bool)
+                    and limits[k] > 0 for k in LIMIT_KEYS)):
         problems.append(f"limits must have positive int {LIMIT_KEYS}: {limits!r}")
     if task["created_by"] != "seed":
         problems.append("created_by must be 'seed'")
@@ -99,23 +113,39 @@ def validate_task(task: dict) -> list:
 
 
 def discover(seed_dir: Path = SEED_DIR):
-    """Return ``[(slug, task_dict, workspace_dir)]`` sorted by task_id."""
+    """Return ``[(slug, task_doc, workspace_dir)]`` sorted by slug (the directory name).
+
+    Documents are returned as parsed, without validation; unparseable JSON aborts with a
+    message naming the offending file.
+    """
     found = []
     for task_file in sorted(seed_dir.glob("*/task.json")):
-        task = json.loads(task_file.read_text())
-        found.append((task_file.parent.name, task, task_file.parent / "workspace"))
-    return sorted(found, key=lambda x: x[1]["task_id"])
+        slug = task_file.parent.name
+        try:
+            task = json.loads(task_file.read_text())
+        except ValueError as exc:
+            raise SystemExit(f"invalid task definitions: {slug}/task.json is not valid JSON: {exc}")
+        found.append((slug, task, task_file.parent / "workspace"))
+    return sorted(found, key=lambda x: x[0])
 
 
 def load(bucket, table_name, region, dry_run, seed_dir: Path = SEED_DIR, out=None):
     out = out or sys.stdout
     entries = discover(seed_dir)
-    bad = {t["task_id"]: validate_task(t) for _, t, _ in entries if validate_task(t)}
+    bad = {}
+    for slug, task, workspace in entries:
+        problems = validate_task(task)
+        if not workspace.is_dir():
+            problems.append("missing workspace/ directory")
+        if problems:
+            bad[slug] = problems
     if bad:
         raise SystemExit(f"invalid task definitions: {json.dumps(bad, indent=2)}")
+    # ids are only read once every document has passed validation
     ids = [t["task_id"] for _, t, _ in entries]
-    if len(set(ids)) != len(ids):
-        raise SystemExit(f"duplicate task_id in seed set: {ids}")
+    dupes = sorted({i for i in ids if ids.count(i) > 1})
+    if dupes:
+        raise SystemExit(f"duplicate task_id in seed set: {dupes}")
 
     s3 = table = None
     if not dry_run:

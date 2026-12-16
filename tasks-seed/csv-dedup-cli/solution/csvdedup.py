@@ -61,10 +61,18 @@ def main(argv=None) -> int:
     if missing:
         return _fail(f"unknown column(s): {', '.join(missing)}")
 
+    # DictReader files surplus fields under the None key; refuse before writing anything.
+    for number, row in enumerate(rows, start=2):
+        if None in row:
+            return _fail(f"{args.input}: row {number} has more fields than the header")
+
     kept = dedupe(rows, args.key, keep=args.keep, ignore_case=args.ignore_case)
     if args.output:
-        with open(args.output, "w", newline="") as out:
-            _write(out, fieldnames, kept)
+        try:
+            with open(args.output, "w", newline="") as out:
+                _write(out, fieldnames, kept)
+        except OSError as exc:
+            return _fail(f"cannot write {args.output}: {exc.strerror or exc}")
     else:
         _write(sys.stdout, fieldnames, kept)
     print(f"kept {len(kept)}, dropped {len(rows) - len(kept)}", file=sys.stderr)

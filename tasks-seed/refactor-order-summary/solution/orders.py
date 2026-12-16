@@ -46,9 +46,9 @@ def summarize_orders(lines):
             entries.append(parse_line(raw))
         except ValueError:
             errors += 1
-    subtotal = sum(e["qty"] * e["unit_price"] for e in entries)
+    subtotal = sum((e["qty"] * e["unit_price"] for e in entries), 0.0)
     discounts = [line_discount(e["qty"], e["unit_price"], e["coupon"]) for e in entries]
-    discount = sum(discounts)
+    discount = sum(discounts, 0.0)
     tax = round((subtotal - discount) * TAX_RATE, 2)
     return {
         "lines": [

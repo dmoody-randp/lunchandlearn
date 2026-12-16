@@ -34,6 +34,8 @@ class ApiClient:
 
     def __init__(self, transport, sleep=time.sleep, max_attempts=5,
                  base_delay=0.5, max_delay=8.0):
+        if max_attempts < 1:
+            raise ValueError(f"max_attempts must be >= 1, got {max_attempts}")
         self._transport = transport
         self._sleep = sleep
         self._max_attempts = max_attempts

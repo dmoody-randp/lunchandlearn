@@ -20,4 +20,5 @@ behaves as follows.
    unknown `--key` column, missing input file, or no `--key` given.
 7. The module also exposes `dedupe(rows, keys, keep="first", ignore_case=False)`
    operating on a list of dicts (as produced by `csv.DictReader`) and returning
-   the surviving list of dicts, and `main(argv=None) -> int` returning the exit status.
+   the surviving list of dicts (it raises `ValueError` if `keep` is neither `"first"` nor
+   `"last"`), and `main(argv=None) -> int` returning the exit status.
