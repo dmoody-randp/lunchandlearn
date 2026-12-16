@@ -121,16 +121,13 @@ data "aws_iam_policy_document" "api" {
 
   # Without ListBucket, S3 answers 403 instead of 404 for missing keys, which
   # the handler relies on (progress.json / transcript.jsonl may not exist yet).
+  # NOTE: deliberately NO s3:prefix condition: S3 does not populate s3:prefix when it
+  # authorizes ListBucket for a GetObject on a missing key, so a prefix condition would turn
+  # the expected 404 back into a 403.
   statement {
     sid       = "ListArtifactsForNotFound"
     actions   = ["s3:ListBucket"]
     resources = ["arn:${local.partition}:s3:::${local.artifacts_bucket}"]
-
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["matches/*", "tasks/*"]
-    }
   }
 
   statement {
