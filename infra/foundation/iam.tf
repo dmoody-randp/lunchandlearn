@@ -53,11 +53,10 @@ data "aws_iam_policy_document" "contestant_task" {
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.artifacts.arn]
 
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["matches/*", "tasks/*"]
-    }
+    # No s3:prefix condition: S3 does not populate s3:prefix on GetObject, so a
+    # conditioned ListBucket would never apply and a missing key would return
+    # 403 AccessDenied instead of 404 NoSuchKey (B8 integration fix). Object
+    # access stays limited to tasks/* and matches/* by the statements above.
   }
 
   statement {

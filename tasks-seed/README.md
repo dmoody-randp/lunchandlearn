@@ -45,10 +45,11 @@ S3 key and item key are fixed, and an existing item's `created_at` is preserved.
 * **`check_command` is trusted shell.** It is executed as a shell command inside the harness container,
   in the contestant's workspace. The repository controls every `task.json`, so only merge task definitions
   you would be willing to run; never load `task.json` files from untrusted sources.
-* **`rubric` is the grading answer key.** It lives in the task item (DynamoDB) and describes what the judge
-  should look for. It must never be shown to contestants: the harness passes only `prompt` and `tools` to the
-  model. Do not copy rubric text into a workspace, a prompt, or any file that is zipped for contestants
-  (`solution/` is likewise never uploaded).
+* **`rubric` is the grading answer key, but it is NOT hidden from the contestant role.** It lives in the task item (DynamoDB) and
+  describes what the judge should look for. The harness passes only `prompt` and `tools` to the model, but the contestant task role has
+  `dynamodb:GetItem` on the tasks table and the harness loads the full item, so the rubric (and `check_command`) are readable by a
+  contestant process (accepted demo risk; see the root README). Do not copy rubric text into a workspace, a prompt, or any file that
+  is zipped for contestants (`solution/` is likewise never uploaded).
 * The loader never follows symlinks when zipping a workspace and refuses files resolving outside it.
 
 ## Tests

@@ -20,6 +20,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -32,6 +33,77 @@ POST_KILL_DRAIN_S = 2.0
 
 _ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER")
 _SECRET_ENV_PREFIXES = ("AWS_", "ECS_")
+
+
+# Process groups of tool calls currently running (pgid -> Popen), so a SIGTERM (ECS StopTask, 30 s grace) can kill
+# them instead of waiting up to CALL_TIMEOUT_S for a worker thread blocked in communicate().
+#
+# Race handling:
+# * Spawn window: Popen + registration (+ the shutdown re-check) happen atomically under _ACTIVE_LOCK, and
+#   begin_shutdown() sets _SHUTTING_DOWN *before* it takes the lock to kill. So a SIGTERM is either seen by the
+#   spawner (it kills the fresh group itself and refuses to run) or the spawner's group is already registered
+#   when the handler kills. No group can slip through between spawn and registration.
+# * Stale pgid: entries are removed under the same lock as soon as the leader is reaped, and the killer skips any
+#   entry whose leader was already reaped (``returncode`` set), so a recycled pid/pgid is never signalled.
+# The lock is re-entrant because the SIGTERM handler runs on the main thread, which may itself be inside
+# run_subprocess holding the lock.
+_ACTIVE_PROCS: dict[int, subprocess.Popen] = {}
+_ACTIVE_PGIDS: set[int] = set()  # always the key set of _ACTIVE_PROCS (kept as a set for cheap inspection)
+_ACTIVE_LOCK = threading.RLock()
+_SHUTTING_DOWN = threading.Event()
+
+
+def _kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def kill_active_processes() -> None:
+    """SIGKILL every process group started by run_subprocess that is still running. Never raises."""
+    with _ACTIVE_LOCK:
+        for pgid, proc in list(_ACTIVE_PROCS.items()):
+            if proc.returncode is None:  # leader not reaped yet => pgid cannot have been recycled
+                _kill_group(pgid)
+
+
+def begin_shutdown() -> None:
+    """Called from the SIGTERM handler: refuse new tool processes, then kill the running ones."""
+    _SHUTTING_DOWN.set()
+    kill_active_processes()
+
+
+def reset_shutdown() -> None:
+    """Clear the shutdown flag (test helper; a real process exits after SIGTERM)."""
+    _SHUTTING_DOWN.clear()
+
+
+def _spawn_registered(argv: list[str], cwd: Path, env: dict[str, str]) -> subprocess.Popen:
+    """Popen + register the new group atomically; refuse (and kill) if shutdown has begun."""
+    with _ACTIVE_LOCK:
+        if _SHUTTING_DOWN.is_set():
+            raise ToolError("harness is shutting down (SIGTERM); not starting a new process")
+        proc = subprocess.Popen(  # noqa: S603 - argv is controlled by the harness
+            argv,
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        _ACTIVE_PROCS[proc.pid] = proc
+        _ACTIVE_PGIDS.add(proc.pid)
+        if _SHUTTING_DOWN.is_set():  # SIGTERM landed while we were spawning
+            _kill_group(proc.pid)
+    return proc
+
+
+def _unregister(proc: subprocess.Popen) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS.pop(proc.pid, None)
+        _ACTIVE_PGIDS.discard(proc.pid)
 
 
 class ToolError(Exception):
@@ -78,15 +150,7 @@ def run_subprocess(
     """
     if timeout <= 0:
         raise ToolError("timed out after 0s: no time budget remaining")
-    proc = subprocess.Popen(  # noqa: S603 - argv is controlled by the harness
-        argv,
-        cwd=str(cwd),
-        env=env if env is not None else scrubbed_env(),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+    proc = _spawn_registered(argv, cwd, env if env is not None else scrubbed_env())
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -107,6 +171,12 @@ def run_subprocess(
         if isinstance(text, bytes):
             text = text.decode("utf-8", errors="replace")
         raise ToolError(f"timed out after {timeout:g}s; partial output:\n{truncate(text, max_output)}") from None
+    except BaseException:
+        # Interrupted (e.g. SIGTERM-driven SystemExit on this thread): never leave the group running.
+        _kill_group(proc.pid)
+        raise
+    finally:
+        _unregister(proc)
     return proc.returncode, truncate(out.decode("utf-8", errors="replace"), max_output)
 
 
