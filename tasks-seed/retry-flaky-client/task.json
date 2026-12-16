@@ -1,0 +1,22 @@
+{
+  "task_id": "t-seed0004",
+  "name": "Add retry with exponential backoff to a flaky client",
+  "type": "coding",
+  "difficulty": "medium",
+  "prompt": "`client.py` has an `ApiClient` whose `fetch()` makes a single attempt against a flaky upstream. Add retry with exponential backoff exactly as specified in `RETRY.md` (new `RetryExhausted` exception, `max_attempts`/`base_delay`/`max_delay` constructor options, honouring `retry_after` hints). The injected `sleep` function must be used so tests don't actually wait. Make `pytest -q` pass without modifying the tests and finish with a short summary.",
+  "tools": [
+    "files",
+    "shell",
+    "python"
+  ],
+  "check_command": "pytest -q",
+  "rubric": "Primary: tests pass. Then check semantics against RETRY.md: only TransientError retried, PermanentError and unknown exceptions propagate immediately, delays are min(base*2^(n-1), max), no sleep after the last attempt, retry_after handling capped by max_delay, RetryExhausted carries attempts/last_error and is chained. Prefer a small, readable implementation; penalise real `time.sleep` calls bypassing the injected sleep, and unbounded loops.",
+  "workspace_s3_key": "tasks/t-seed0004/workspace.zip",
+  "limits": {
+    "max_turns": 25,
+    "timeout_s": 600,
+    "max_tokens": 120000
+  },
+  "created_at": "2026-12-16T00:00:00Z",
+  "created_by": "seed"
+}

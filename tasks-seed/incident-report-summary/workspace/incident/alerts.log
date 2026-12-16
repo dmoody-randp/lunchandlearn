@@ -1,0 +1,9 @@
+# Pager / monitoring export (all times UTC, 2026-03-11)
+13:47:12 ALERT  checkout-api   p99_latency > 2000ms (value=2310ms)            severity=warn
+13:49:40 ALERT  checkout-api   error_rate > 2% (value=3.1%)                   severity=warn
+13:55:03 ALERT  checkout-api   error_rate > 10% (value=14.8%)                 severity=critical  -> paged on-call (Priya N.)
+13:58:30 ACK    checkout-api   acknowledged by Priya N.
+14:21:05 ALERT  payments-gw    queue_depth > 5000 (value=5120)                severity=warn
+14:36:44 ALERT  checkout-api   error_rate > 10% (value=41.0%)                 severity=critical  (re-fire after rollback)
+15:12:09 RESOLVE checkout-api  error_rate < 1% for 10m
+15:12:30 RESOLVE payments-gw   queue_depth < 100

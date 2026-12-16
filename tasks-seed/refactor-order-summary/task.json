@@ -1,0 +1,22 @@
+{
+  "task_id": "t-seed0003",
+  "name": "Refactor a messy function into tested helpers",
+  "type": "coding",
+  "difficulty": "medium",
+  "prompt": "`orders.py` contains `summarize_orders()`, a long, hard-to-read function. Its behaviour is pinned by `tests/test_orders_behavior.py` and must not change. Refactor it: extract `parse_line(line)` (returns a dict with `sku`, `qty`, `unit_price`, `coupon`; coupon upper-cased; raises `ValueError` on any invalid line) and `line_discount(qty, unit_price, coupon)` as module-level helpers, and shrink `summarize_orders` to 25 lines or fewer. `tests/test_orders_structure.py` describes the required structure. Do not modify the tests. Make `pytest -q` pass and reply with a short summary of the refactor.",
+  "tools": [
+    "files",
+    "shell",
+    "python"
+  ],
+  "check_command": "pytest -q",
+  "rubric": "Primary: all tests pass, behaviour unchanged, tests unmodified. Then code quality: helpers have clear single responsibilities and docstrings, no duplicated logic, no copy-pasted error counting, readable control flow, no over-engineering (no needless classes). Penalise any behaviour change not covered by tests (e.g. different rounding).",
+  "workspace_s3_key": "tasks/t-seed0003/workspace.zip",
+  "limits": {
+    "max_turns": 25,
+    "timeout_s": 600,
+    "max_tokens": 120000
+  },
+  "created_at": "2026-12-16T00:00:00Z",
+  "created_by": "seed"
+}
