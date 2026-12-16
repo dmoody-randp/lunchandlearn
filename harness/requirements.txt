@@ -1,0 +1,6 @@
+# Runtime dependencies (top-level pins; transitive deps resolved by pip at build time)
+strands-agents==1.70.0
+boto3==1.45.2
+botocore==1.45.2
+# pytest is installed in the image so task check commands such as `pytest -q` work inside /workspace
+pytest==9.2.0
