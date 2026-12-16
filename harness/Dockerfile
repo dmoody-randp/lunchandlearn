@@ -1,6 +1,7 @@
 # LLM Arena contestant harness — one container per contestant (Fargate, 1 vCPU / 2 GB).
 # Build context: harness/   e.g.  docker build -t llm-arena-harness harness/
-FROM python:3.12-slim
+ARG BASE_IMAGE=python:3.12-slim
+FROM ${BASE_IMAGE}
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

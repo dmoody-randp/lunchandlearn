@@ -81,6 +81,28 @@ resource "aws_cloudfront_response_headers_policy" "security" {
   }
 }
 
+# SPA fallback for the static site ONLY (default behavior). A distribution-wide
+# custom_error_response would also rewrite /api/* 403/404 into index.html, so rewrite
+# extension-less viewer paths to /index.html here instead (the app itself routes on the
+# URL hash, so this only matters for hand-typed paths like /arena).
+resource "aws_cloudfront_function" "spa_fallback" {
+  name    = "${var.prefix}-spa-fallback"
+  runtime = "cloudfront-js-2.0"
+  comment = "Rewrite extension-less paths to /index.html (default behavior only)"
+  publish = true
+  code    = <<-JS
+    function handler(event) {
+      var request = event.request;
+      var uri = request.uri;
+      var last = uri.substring(uri.lastIndexOf('/') + 1);
+      if (last.indexOf('.') === -1) {
+        request.uri = '/index.html';
+      }
+      return request;
+    }
+  JS
+}
+
 resource "aws_cloudfront_distribution" "web" {
   enabled             = true
   comment             = "${var.prefix} web UI + /api proxy"
@@ -117,6 +139,11 @@ resource "aws_cloudfront_distribution" "web" {
     compress                   = true
     cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.spa_fallback.arn
+    }
   }
 
   ordered_cache_behavior {
