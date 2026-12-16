@@ -74,8 +74,9 @@ class ArenaHooks(HookProvider):
         message = event.stop_response.message if event.stop_response else {}
         text = _text_of(message)
         tool_uses = [b["toolUse"]["name"] for b in message.get("content", []) if "toolUse" in b]
-        if text.strip():
-            self.state.final_answer = text
+        if not tool_uses:
+            # Only a terminal turn (no toolUse blocks) is the final answer; a textless one clears any stale value.
+            self.state.final_answer = text if text.strip() else ""
         self.state.event(
             "model",
             turn=self.state.turns,

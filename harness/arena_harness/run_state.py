@@ -25,6 +25,24 @@ def utcnow() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# Hard maxima mirror LIMIT_BOUNDS in backend/api/handler.py (the API validates; this is defence in depth).
+LIMIT_HARD_MAX = {"max_turns": 200, "timeout_s": 3600, "max_tokens": 2_000_000}
+
+
+def _clamp_limit(raw: dict, key: str, default: int) -> int:
+    """Clamp ``raw[key]`` to [1, LIMIT_HARD_MAX[key]]; missing/null/unparseable/non-positive -> ``default``."""
+    value = raw.get(key)
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if number < 1:
+        return default
+    return min(number, LIMIT_HARD_MAX[key])
+
+
 @dataclass(frozen=True)
 class Limits:
     max_turns: int = 40
@@ -33,12 +51,12 @@ class Limits:
 
     @classmethod
     def from_task(cls, raw: dict | None) -> Limits:
-        raw = raw or {}
+        raw = raw if isinstance(raw, dict) else {}
         d = cls()
         return cls(
-            max_turns=int(raw.get("max_turns", d.max_turns)),
-            timeout_s=int(raw.get("timeout_s", d.timeout_s)),
-            max_tokens=int(raw.get("max_tokens", d.max_tokens)),
+            max_turns=_clamp_limit(raw, "max_turns", d.max_turns),
+            timeout_s=_clamp_limit(raw, "timeout_s", d.timeout_s),
+            max_tokens=_clamp_limit(raw, "max_tokens", d.max_tokens),
         )
 
 

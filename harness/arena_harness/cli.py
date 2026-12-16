@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import signal
 import sys
 from pathlib import Path
 
+from .hardening import harden_process
 from .models import CATALOG
 from .runner import MAX_OUTPUT_TOKENS_PER_RESPONSE, run_contestant
 from .stub_model import StubModel, load_script
@@ -75,6 +77,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _clear_workspace(workspace: Path) -> None:
+    """Empty a local workspace so re-runs start from the same state. Refuses obviously dangerous targets."""
+    cwd = Path.cwd().resolve()
+    if workspace == Path(workspace.anchor) or workspace == Path.home().resolve() or workspace in (cwd, *cwd.parents):
+        raise ConfigError(f"refusing to clear workspace {workspace}")
+    if workspace.is_symlink() or workspace.is_file():
+        workspace.unlink()
+    elif workspace.exists():
+        shutil.rmtree(workspace)
+
+
+def _seed_local_workspace(workspace: Path, args: argparse.Namespace) -> None:
+    """Rebuild the local workspace from its seed. An explicit --workspace-dir with no seed is used as-is."""
+    seeded = bool(args.workspace_zip or args.workspace_src)
+    if seeded or not args.workspace_dir:
+        if args.workspace_src and Path(args.workspace_src).resolve() == workspace:
+            raise ConfigError("--workspace-src must not be the workspace directory itself")
+        _clear_workspace(workspace)
+    prepare_workspace_local(workspace, args.workspace_zip, args.workspace_src)
+
+
 def run_local(args: argparse.Namespace) -> dict:
     from .storage import LocalStorage
 
@@ -98,7 +121,7 @@ def run_local(args: argparse.Namespace) -> dict:
         cfg,
         LocalStorage(out),
         load_task=lambda: load_task_file(args.task_file),
-        prepare_workspace=lambda task: prepare_workspace_local(workspace, args.workspace_zip, args.workspace_src),
+        prepare_workspace=lambda task: _seed_local_workspace(workspace, args),
         model_factory=factory,
         snapshot_dir=out / ".workspace-initial",
     )
@@ -122,14 +145,16 @@ def run_cloud(env: dict[str, str] | None = None) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if not harden_process() and sys.platform.startswith("linux"):
+        print("warning: could not mark the harness process non-dumpable (prctl failed)", file=sys.stderr)
     signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         result = run_local(args) if args.local else run_cloud()
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)
         return 2
-    except Exception as exc:  # noqa: BLE001 - result.json could not be written
-        print(f"fatal: could not write result.json: {type(exc).__name__}: {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - run_contestant only raises when result.json could not be written
+        print(f"fatal: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(json.dumps({"status": result["status"], "kpis": result["kpis"]}))
     return 0

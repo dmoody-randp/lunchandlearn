@@ -6,6 +6,7 @@ A script is a list of model turns; each turn is a dict:
      "tool_calls": [{"name": "write_file", "input": {"path": "a.txt", "content": "hi"}}],
      "usage": {"input": 1200, "output": 150},      # optional, default 100/20
      "delay_s": 0.0,                                # optional sleep before responding
+     "stop_reason": "max_tokens",                   # optional: override the stop reason of a turn
      "raise": "message"}                            # optional: raise RuntimeError from the model
 
 A turn with tool_calls makes the agent run those tools and call the model again (next turn).
@@ -93,7 +94,8 @@ class StubModel(Model):
             }
             yield {"contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(call.get("input", {}))}}}}
             yield {"contentBlockStop": {}}
-        yield {"messageStop": {"stopReason": "tool_use" if tool_calls else "end_turn"}}
+        default_stop = "tool_use" if tool_calls else "end_turn"
+        yield {"messageStop": {"stopReason": turn.get("stop_reason", default_stop)}}
         yield {
             "metadata": {
                 "usage": {"inputTokens": n_in, "outputTokens": n_out, "totalTokens": n_in + n_out},

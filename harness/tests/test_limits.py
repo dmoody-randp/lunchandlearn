@@ -63,7 +63,7 @@ def test_tool_call_cannot_outlive_run_deadline(run):
     start = time.monotonic()
     result, _ = run(task, [tool_turn("run_shell", command="sleep 40"), {"text": "x"}])
     assert time.monotonic() - start < 15
-    assert result["status"] in {"timeout", "finished"}
+    assert result["status"] == "timeout"
     assert result["kpis"]["tool_errors"] == 1  # the sleep was killed at the deadline, not after 40 s
 
 

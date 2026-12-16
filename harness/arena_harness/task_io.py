@@ -11,9 +11,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
+from .strands_tools import TOOL_GROUPS
+
 REQUIRED_ENV = ("MATCH_ID", "SIDE", "MODEL_KEY", "BEDROCK_ID", "TASK_ID", "ARTIFACTS_BUCKET", "TASKS_TABLE")
 DEFAULT_TOOLS = ["files", "shell", "python"]
 MAX_UNZIPPED_BYTES = 200 * 1024 * 1024
+COPY_CHUNK_BYTES = 64 * 1024
 
 
 class ConfigError(Exception):
@@ -88,15 +91,27 @@ def normalize_task(task: dict) -> dict:
     task = dict(task)
     task.setdefault("task_id", "t-local")
     tools = task.get("tools")
-    task["tools"] = list(DEFAULT_TOOLS) if tools is None else list(tools)
+    if tools is None:
+        task["tools"] = list(DEFAULT_TOOLS)
+    else:
+        if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
+            raise ConfigError(f"task tools must be a list of tool group names, got {tools!r}")
+        unknown = [t for t in tools if t not in TOOL_GROUPS]
+        if unknown:
+            raise ConfigError(f"unknown task tools {unknown!r}; allowed: {sorted(TOOL_GROUPS)}")
+        task["tools"] = list(tools)
     return task
 
 
 def safe_extract_zip(data: bytes, dest: Path) -> int:
-    """Extract a zip into ``dest`` rejecting absolute paths, ``..`` traversal and zip bombs. Returns file count."""
+    """Extract a zip into ``dest`` rejecting absolute paths, ``..`` traversal and zip bombs. Returns file count.
+
+    Declared sizes are only an early reject; the authoritative limit counts the bytes actually written.
+    """
     dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
     count = 0
+    written = 0
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         if sum(i.file_size for i in zf.infolist()) > MAX_UNZIPPED_BYTES:
             raise ConfigError("workspace zip too large when unpacked")
@@ -109,7 +124,11 @@ def safe_extract_zip(data: bytes, dest: Path) -> int:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info) as src, open(target, "wb") as out:
-                shutil.copyfileobj(src, out)
+                while chunk := src.read(COPY_CHUNK_BYTES):
+                    written += len(chunk)
+                    if written > MAX_UNZIPPED_BYTES:
+                        raise ConfigError("workspace zip too large when unpacked")
+                    out.write(chunk)
             count += 1
     return count
 

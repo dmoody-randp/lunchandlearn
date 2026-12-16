@@ -77,14 +77,14 @@ def _run_agent(state: RunState, model, sandbox: Sandbox, task: dict) -> tuple[st
         state.mark_timeout_if_running()
         cancel.set()
 
-    timer = threading.Timer(state.limits.timeout_s, on_timeout)
+    timer = threading.Timer(max(0.0, state.remaining_s()), on_timeout)
     timer.daemon = True
 
     async def go():
         # asyncio timeout is a backstop for a model call that ignores cancellation.
         return await asyncio.wait_for(
             agent.invoke_async(task["prompt"], cancel_signal=cancel),
-            timeout=state.limits.timeout_s + TIMEOUT_GRACE_S,
+            timeout=max(0.0, state.remaining_s()) + TIMEOUT_GRACE_S,
         )
 
     timer.start()
@@ -160,7 +160,7 @@ def run_contestant(
         state.wall_clock_s = state.elapsed()
         state.mark_done()
         diff_text = _finalize_workspace(state, workspace, snapshot_dir, task, check, check_timeout_s, storage, cfg)
-        _write_artifacts(cfg, state, storage, diff_text)
+        _write_artifacts(cfg, state, storage, diff_text, status)
         if own_tmp is not None:
             own_tmp.cleanup()
 
@@ -188,8 +188,8 @@ def _finalize_workspace(state, workspace, snapshot_dir, task, check, check_timeo
     return diff_text
 
 
-def _write_artifacts(cfg: Config, state: RunState, storage: Storage, diff_text: str) -> None:
-    state.last_action = "finished"
+def _write_artifacts(cfg: Config, state: RunState, storage: Storage, diff_text: str, status: str) -> None:
+    state.last_action = "finished" if status == "finished" else f"stopped: {status}"
     for key, body, ctype in (
         ("workspace.diff", diff_text.encode("utf-8"), "text/plain"),
         ("transcript.jsonl", state.transcript_bytes(), "application/x-ndjson"),

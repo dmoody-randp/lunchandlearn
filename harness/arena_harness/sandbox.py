@@ -28,7 +28,10 @@ CALL_TIMEOUT_S = 60.0
 MAX_WRITE_BYTES = 1024 * 1024
 MAX_LIST_ENTRIES = 500
 
+POST_KILL_DRAIN_S = 2.0
+
 _ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER")
+_SECRET_ENV_PREFIXES = ("AWS_", "ECS_")
 
 
 class ToolError(Exception):
@@ -55,7 +58,8 @@ def scrubbed_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if extra:
         env.update(extra)
-    return env
+    # Defence in depth: whatever the allowlist/extra produced, never pass task-role credentials or AWS config on.
+    return {k: v for k, v in env.items() if not k.startswith(_SECRET_ENV_PREFIXES)}
 
 
 def run_subprocess(
@@ -67,8 +71,13 @@ def run_subprocess(
 ) -> tuple[int, str]:
     """Run ``argv`` in ``cwd``; return (exit_code, combined output truncated).
 
-    Raises ``ToolError`` on timeout (the whole process group is killed).
+    Raises ``ToolError`` on timeout (the whole process group is killed). A non-positive ``timeout`` means the
+    run budget is already spent: nothing is started and the call times out immediately.
+    A descendant that escaped the process group (``setsid``) and still holds the output pipe cannot hang the
+    caller: after the kill the pipe is drained for at most ``POST_KILL_DRAIN_S`` and then abandoned.
     """
+    if timeout <= 0:
+        raise ToolError("timed out after 0s: no time budget remaining")
     proc = subprocess.Popen(  # noqa: S603 - argv is controlled by the harness
         argv,
         cwd=str(cwd),
@@ -85,8 +94,16 @@ def run_subprocess(
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             proc.kill()
-        partial, _ = proc.communicate()
-        text = exc.output or partial or b""
+        partial = exc.output
+        try:
+            partial, _ = proc.communicate(timeout=POST_KILL_DRAIN_S)
+        except subprocess.TimeoutExpired as drain_exc:
+            # An escaped descendant still holds the pipe open: abandon the rest of the output.
+            partial = drain_exc.output or partial
+            if proc.stdout is not None:
+                proc.stdout.close()
+            proc.poll()  # reap the shell if it already exited
+        text = partial or exc.output or b""
         if isinstance(text, bytes):
             text = text.decode("utf-8", errors="replace")
         raise ToolError(f"timed out after {timeout:g}s; partial output:\n{truncate(text, max_output)}") from None
@@ -129,7 +146,7 @@ class Sandbox:
         if self._deadline_fn is not None:
             remaining = self._deadline_fn()
             if remaining is not None:
-                timeout = min(timeout, max(1.0, remaining))
+                timeout = min(timeout, max(0.0, remaining))
         return timeout
 
     # ---- file tools ----------------------------------------------------
