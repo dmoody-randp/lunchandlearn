@@ -25,33 +25,53 @@ if [ "${BUILD_MODE:-codebuild}" = "docker" ] && command -v docker >/dev/null 2>&
   exit 0
 fi
 
+# The CodeBuild project has its tag baked in at terraform time (infra/imagebuild var.image_tag, default "latest")
+# and start-build is not told otherwise, so any other IMAGE_TAG would silently be ignored. Reject it.
+if [ "$TAG" != "latest" ]; then
+  echo "ERROR: IMAGE_TAG='${TAG}' is not supported in CodeBuild mode: the CodeBuild project pushes the tag fixed in infra/imagebuild (latest)." >&2
+  echo "       Use IMAGE_TAG=latest (the default), or BUILD_MODE=docker with a local docker daemon." >&2
+  exit 1
+fi
+
 PROJECT="llm-arena-harness-build"
 BUCKET="llm-arena-imagebuild-${ACCT}"
 KEY="harness-src.zip"
-TMPZIP="$(mktemp -d)/harness-src.zip"
+BUILD_POLL_S="${BUILD_POLL_S:-10}"
+BUILD_MAX_WAIT_S="${BUILD_MAX_WAIT_S:-1800}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+TMPZIP="$WORK/harness-src.zip"
 
-python3 - "$ROOT/harness" "$TMPZIP" <<'PY'
+# Source zip = git-tracked harness files minus the exclusion list shared with deploy.sh's SRC_HASH.
+# shellcheck source=scripts/harness_src.sh
+. "$ROOT/scripts/harness_src.sh"
+harness_src_files "$ROOT" | python3 -c '
 import os, sys, zipfile
-src, out = sys.argv[1:3]
-skip_dirs = {"__pycache__", ".pytest_cache", ".ruff_cache", ".venv", "tests", "arena-out"}
+root, out = sys.argv[1:3]
+names = [n for n in sys.stdin.buffer.read().split(b"\0") if n]
+if not names:
+    sys.exit("no harness source files found (is this a git checkout?)")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-    for d, dirs, files in os.walk(src):
-        dirs[:] = sorted(x for x in dirs if x not in skip_dirs)
-        for f in sorted(files):
-            if f.endswith(".pyc") or f == "README.md":
-                continue
-            p = os.path.join(d, f)
-            z.write(p, os.path.relpath(p, src))
-PY
+    for raw in names:
+        name = raw.decode()
+        z.write(os.path.join(root, name), os.path.relpath(name, "harness"))
+' "$ROOT" "$TMPZIP"
 
 aws s3 cp "$TMPZIP" "s3://${BUCKET}/${KEY}" --only-show-errors
 BUILD_ID="$(aws codebuild start-build --project-name "$PROJECT" --query 'build.id' --output text)"
 echo "CodeBuild started: ${BUILD_ID}"
 
+WAITED=0
 while :; do
   STATUS="$(aws codebuild batch-get-builds --ids "$BUILD_ID" --query 'builds[0].buildStatus' --output text)"
   [ "$STATUS" != "IN_PROGRESS" ] && break
-  sleep 10
+  if [ "$WAITED" -ge "$BUILD_MAX_WAIT_S" ]; then
+    echo "ERROR: CodeBuild ${BUILD_ID} still IN_PROGRESS after ${BUILD_MAX_WAIT_S}s; giving up (stopping the build). Logs: /aws/codebuild/${PROJECT}" >&2
+    aws codebuild stop-build --id "$BUILD_ID" >/dev/null 2>&1 || true
+    exit 1
+  fi
+  sleep "$BUILD_POLL_S"
+  WAITED=$((WAITED + BUILD_POLL_S))
 done
 echo "CodeBuild status: ${STATUS}"
 if [ "$STATUS" != "SUCCEEDED" ]; then

@@ -102,10 +102,16 @@ def main() -> int:
     s, h, body = http("GET", base + "/")
     check(s == 200 and b"<div id=\"root\"" in body, "GET / returns the app HTML", f"status={s}")
     m = re.search(rb'src="\./(assets/[^"]+\.js)"', body)
+    check(m is not None, "index.html references a hashed JS asset")
     if m:
         s2, h2, b2 = http("GET", f"{base}/{m.group(1).decode()}")
         check(s2 == 200 and "javascript" in h2.get("Content-Type", h2.get("content-type", "")),
               "JS asset served with javascript content-type", f"status={s2}")
+    # The SPA fallback must not swallow missing assets: a typo'd/stale asset URL has to fail loudly, not be HTML 200.
+    s3, h3, _ = http("GET", base + "/assets/does-not-exist.js")
+    ctype3 = h3.get("Content-Type", h3.get("content-type", ""))
+    check(not (s3 == 200 and "text/html" in ctype3), "missing /assets/*.js is NOT served as HTML 200 (no SPA fallback)",
+          f"status={s3} content-type={ctype3}")
     s, h, body = http("GET", base + "/arena")
     check(s == 200 and b"<div id=\"root\"" in body, "SPA route /arena returns the app HTML", f"status={s}")
     s, payload = jhttp("GET", base + "/api/health")
@@ -136,7 +142,7 @@ def main() -> int:
     check(s == 200 and len(seed_ids) >= 6, "GET /api/tasks lists the 6 seed tasks", f"seed={seed_ids}")
     s, board0 = jhttp("GET", base + "/api/leaderboard", session=session)
     check(s == 200 and isinstance(board0, list) and board0, "GET /api/leaderboard", f"status={s}")
-    elo0 = {r["model_key"]: r.get("elo") for r in board0} if s == 200 else {}
+    elo0 = {r["model_key"]: r.get("elo") for r in board0} if s == 200 and isinstance(board0, list) else {}
     s, one = jhttp("GET", base + f"/api/tasks/{seed_ids[0]}" if seed_ids else base + "/api/tasks/none", session=session)
     check(s == 200 and one.get("task_id") == (seed_ids[0] if seed_ids else None), "GET /api/tasks/{id}")
 
@@ -162,7 +168,16 @@ def main() -> int:
 
     # (c) transcript/progress for keys that do not exist yet must be a clean "not yet"
     s, tr = jhttp("GET", base + f"/api/matches/{mid}/transcript/red", session=session)
-    check(s == 200 and isinstance(tr, list), "(c) transcript before it exists -> 200 []", f"status={s}")
+    check(s == 200 and isinstance(tr, list), "(c) transcript before it exists -> 200 [] (NoSuchKey, not 403)", f"status={s}")
+    # ... and a side that has not written progress.json yet reports null (never an error / 403).
+    s, early = jhttp("GET", base + f"/api/matches/{mid}", session=session)
+    early_prog = early.get("progress") if s == 200 and isinstance(early, dict) else None
+    if early_prog is None:
+        print(f"INFO  match not running yet (status={early.get('status') if isinstance(early, dict) else s}); "
+              "progress-null check deferred to the poll loop")
+    else:
+        check(set(early_prog) == {"red", "blue"} and all(v is None or isinstance(v, dict) for v in early_prog.values()),
+              "(c) missing progress.json -> null per side", json.dumps(early_prog)[:200])
 
     deadline = time.time() + args.timeout_s
     seen, saw_progress, last = [], False, None
@@ -182,7 +197,8 @@ def main() -> int:
         time.sleep(5)
     check(last is not None and last["status"] == "complete", "match reached status=complete",
           f"statuses={seen} error={last.get('error') if last else None}")
-    check(saw_progress, "(c) live progress.json surfaced while running (informational)")
+    # Informational only: a fast match may finish between polls, so this must never fail the smoke test.
+    print(f"INFO  live progress.json surfaced while running: {saw_progress}")
     if not last or last["status"] != "complete":
         print(json.dumps({k: last.get(k) for k in ("status", "error", "results")}, default=str)[:3000] if last else "")
         return 1
@@ -207,10 +223,17 @@ def main() -> int:
     delta = last.get("elo_delta") or {}
     check(set(delta) == {"red", "blue"} and abs(delta["red"] + delta["blue"]) < 0.01, "match.elo_delta recorded and zero-sum", json.dumps(delta))
     s, board1 = jhttp("GET", base + "/api/leaderboard", session=session)
-    elo1 = {r["model_key"]: r.get("elo") for r in board1}
-    moved = {k: round(elo1[k] - elo0[k], 2) for k in (args.red, args.blue)}
-    check(abs(moved[args.red] - delta.get("red", 0)) < 0.05 and abs(moved[args.blue] - delta.get("blue", 0)) < 0.05,
-          "leaderboard Elo moved by elo_delta", f"before={ {k: elo0[k] for k in moved} } after={ {k: elo1[k] for k in moved} }")
+    elo1 = {r["model_key"]: r.get("elo") for r in board1} if s == 200 and isinstance(board1, list) else {}
+    keys2 = (args.red, args.blue)
+    have_elo = all(k in elo0 and k in elo1 and elo0[k] is not None and elo1[k] is not None for k in keys2)
+    if have_elo:
+        moved = {k: round(elo1[k] - elo0[k], 2) for k in keys2}
+        check(abs(moved[args.red] - delta.get("red", 0)) < 0.05 and abs(moved[args.blue] - delta.get("blue", 0)) < 0.05,
+              "leaderboard Elo moved by elo_delta",
+              f"before={ {k: elo0[k] for k in moved} } after={ {k: elo1[k] for k in moved} }")
+    else:
+        check(False, "leaderboard Elo moved by elo_delta",
+              f"missing/None Elo for {[k for k in keys2 if elo0.get(k) is None or elo1.get(k) is None]}")
     s, hist = jhttp("GET", base + "/api/matches", session=session)
     check(s == 200 and any(x["match_id"] == mid for x in hist), "match appears in GET /api/matches history")
 
